@@ -10,28 +10,87 @@ namespace KK_SceneBrowser
 	/// </summary>
 	internal static class UiTheme
 	{
-		// ── 色板 ───────────────────────────────────────────────
-		public static readonly Color Window = new Color32(0x12, 0x18, 0x1F, 0xFA);
-		public static readonly Color Page = new Color32(0x17, 0x1E, 0x26, 0xFF);
-		public static readonly Color Surface = new Color32(0x1C, 0x24, 0x2E, 0xFF);
-		public static readonly Color Sunken = new Color32(0x15, 0x1C, 0x23, 0xFF);
-		public static readonly Color SurfaceAlt = new Color32(0x22, 0x2C, 0x37, 0xFF);
-		public static readonly Color Field = new Color32(0x20, 0x2A, 0x35, 0xFF);
-		public static readonly Color Hover = new Color32(0x2B, 0x38, 0x46, 0xFF);
-		public static readonly Color Border = new Color32(0x33, 0x46, 0x5A, 0xFF);
-		public static readonly Color BorderSoft = new Color32(0x26, 0x31, 0x3D, 0xFF);
-		public static readonly Color Text = new Color32(0xE7, 0xED, 0xF3, 0xFF);
-		public static readonly Color TextSub = new Color32(0xA6, 0xB6, 0xC4, 0xFF);
-		public static readonly Color TextDim = new Color32(0x74, 0x86, 0x9A, 0xFF);
+		// ── 色板（夜晚 / 白天两套，运行时通过 SetLight 切换）─────────
+		public static Color Window;
+		public static Color Page;
+		public static Color Surface;
+		public static Color Sunken;
+		public static Color SurfaceAlt;
+		public static Color Field;
+		public static Color Hover;
+		public static Color Border;
+		public static Color BorderSoft;
+		public static Color Text;
+		public static Color TextSub;
+		public static Color TextDim;
 
-		public static readonly Color Accent = new Color32(0x2E, 0x9B, 0xE0, 0xFF);
-		public static readonly Color AccentSoft = new Color32(0x2E, 0x9B, 0xE0, 0x3D);
-		public static readonly Color AccentLine = new Color32(0x2E, 0x9B, 0xE0, 0x99);
-		public static readonly Color Green = new Color32(0x2F, 0xA9, 0x6B, 0xFF);
-		public static readonly Color GreenSoft = new Color32(0x2F, 0xA9, 0x6B, 0x3D);
-		public static readonly Color Gold = new Color32(0xE8, 0xB3, 0x3A, 0xFF);
-		public static readonly Color Danger = new Color32(0xE0, 0x5B, 0x5B, 0xFF);
-		public static readonly Color ThumbBg = new Color32(0x0F, 0x15, 0x1B, 0xFF);
+		public static Color Accent;
+		public static Color AccentSoft;
+		public static Color AccentLine;
+		public static Color Green;
+		public static Color GreenSoft;
+		public static Color Gold;
+		public static Color Danger;
+		public static Color ThumbBg;
+
+		/// <summary>当前是否白天模式。</summary>
+		public static bool Light { get; private set; }
+
+		/// <summary>切换深浅色板。已创建的 UI 需要按新色重建才能生效。</summary>
+		public static void SetLight(bool light)
+		{
+			Light = light;
+			if (light)
+			{
+				Window = new Color32(0xE9, 0xEE, 0xF4, 0xFC);
+				Page = new Color32(0xE7, 0xEC, 0xF2, 0xFF);
+				Surface = new Color32(0xF2, 0xF5, 0xF8, 0xFF);
+				Sunken = new Color32(0xDE, 0xE4, 0xEB, 0xFF);
+				SurfaceAlt = new Color32(0xE4, 0xE9, 0xF0, 0xFF);
+				Field = new Color32(0xE4, 0xEA, 0xF1, 0xFF);
+				Hover = new Color32(0xCE, 0xD8, 0xE3, 0xFF);
+				Border = new Color32(0xB8, 0xC6, 0xD4, 0xFF);
+				BorderSoft = new Color32(0xD1, 0xDA, 0xE3, 0xFF);
+				Text = new Color32(0x1E, 0x27, 0x31, 0xFF);
+				TextSub = new Color32(0x4C, 0x5A, 0x69, 0xFF);
+				TextDim = new Color32(0x77, 0x86, 0x95, 0xFF);
+				Accent = new Color32(0x1E, 0x88, 0xCF, 0xFF);
+				AccentSoft = new Color32(0x1E, 0x88, 0xCF, 0x33);
+				AccentLine = new Color32(0x1E, 0x88, 0xCF, 0x99);
+				Green = new Color32(0x23, 0x8B, 0x57, 0xFF);
+				GreenSoft = new Color32(0x23, 0x8B, 0x57, 0x33);
+				Gold = new Color32(0xC4, 0x8E, 0x1C, 0xFF);
+				Danger = new Color32(0xD1, 0x45, 0x45, 0xFF);
+				ThumbBg = new Color32(0xD5, 0xDC, 0xE4, 0xFF);
+				return;
+			}
+			Window = new Color32(0x12, 0x18, 0x1F, 0xFA);
+			Page = new Color32(0x17, 0x1E, 0x26, 0xFF);
+			Surface = new Color32(0x1C, 0x24, 0x2E, 0xFF);
+			Sunken = new Color32(0x15, 0x1C, 0x23, 0xFF);
+			SurfaceAlt = new Color32(0x22, 0x2C, 0x37, 0xFF);
+			Field = new Color32(0x20, 0x2A, 0x35, 0xFF);
+			Hover = new Color32(0x2B, 0x38, 0x46, 0xFF);
+			Border = new Color32(0x33, 0x46, 0x5A, 0xFF);
+			BorderSoft = new Color32(0x26, 0x31, 0x3D, 0xFF);
+			Text = new Color32(0xE7, 0xED, 0xF3, 0xFF);
+			TextSub = new Color32(0xA6, 0xB6, 0xC4, 0xFF);
+			TextDim = new Color32(0x74, 0x86, 0x9A, 0xFF);
+			Accent = new Color32(0x2E, 0x9B, 0xE0, 0xFF);
+			AccentSoft = new Color32(0x2E, 0x9B, 0xE0, 0x3D);
+			AccentLine = new Color32(0x2E, 0x9B, 0xE0, 0x99);
+			Green = new Color32(0x2F, 0xA9, 0x6B, 0xFF);
+			GreenSoft = new Color32(0x2F, 0xA9, 0x6B, 0x3D);
+			Gold = new Color32(0xE8, 0xB3, 0x3A, 0xFF);
+			Danger = new Color32(0xE0, 0x5B, 0x5B, 0xFF);
+			ThumbBg = new Color32(0x0F, 0x15, 0x1B, 0xFF);
+		}
+
+		/// <summary>静态初始化时先按夜晚配色准备一套默认值。</summary>
+		static UiTheme()
+		{
+			SetLight(false);
+		}
 
 		public const int RadiusPanel = 16;
 		public const int RadiusCard = 12;
