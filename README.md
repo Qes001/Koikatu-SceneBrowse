@@ -1,6 +1,6 @@
 <h1 align="center">SD卡管理器</h1>
 
-<p align="center">KK Scene Browser 1.2.0</p>
+<p align="center">KK Scene Browser 1.3.0</p>
 
 Koikatsu（CharaStudio）场景卡浏览器：用自绘的卡片网格替换「设置 → 读取数据 → 场景卡」原生面板，支持递归扫描、作者目录树、搜索、排序筛选、收藏与自定义分类。扁平深色圆角风格。
 
@@ -8,7 +8,7 @@ Koikatsu（CharaStudio）场景卡浏览器：用自绘的卡片网格替换「�
 
 ## 界面
 
-- 顶部：`SD卡管理器 v1.2` 标题、当前路径、索引状态、`覆盖确认` 开关、`更新索引`、关闭按钮
+- 顶部：`SD卡管理器 v1.3` 标题、当前路径、索引状态、`主题` 开关（夜晚 / 白天）、`覆盖确认` 开关、`更新索引`、关闭按钮
 - 筛选条：排序键 + 升降序（行首）、批量按钮、缩略图列数滑杆、`搜索` 标签 + 模式下拉（`名字` / `作者`）+ 搜索框（点击任意处聚焦）、卡片计数、筛选 chip（全部 / ★收藏 / 最近 / 版本 / 大小 / 时长 / 分类）
 - 左侧：作者 / 目录树，逐级展开，行尾显示卡数，**双击目录行在资源管理器中打开该文件夹**
 - 中间：卡片网格（缩略图 + 卡名 + 大小/对象/目录），卡片默认无描边，选中或批量勾选时才显示蓝色描边
@@ -18,11 +18,7 @@ Koikatsu（CharaStudio）场景卡浏览器：用自绘的卡片网格替换「�
 - 弹层：排序下拉、搜索模式下拉、卡片菜单、收藏夹面板、输入框、删除确认、覆盖保存确认
 
 <p align="center">
-  <img src="docs/images/ui-grid.png" width="880" alt="卡片网格">
-</p>
-
-<p align="center">
-  <img src="docs/images/ui-card-menu.png" width="880" alt="单击卡片菜单">
+  <img src="docs/images/ui-grid.jpg" width="880" alt="卡片网格">
 </p>
 
 ## 功能
@@ -96,10 +92,20 @@ Koikatsu（CharaStudio）场景卡浏览器：用自绘的卡片网格替换「�
 | `UI / Grid columns` | 4 | 每行卡片数（4~10） |
 | `UI / Hide BrowserFolders bottom menu` | true | 面板打开时隐藏 BrowserFolders 底部按钮条 |
 | `UI / Hide native scene panel` | true | 面板打开时隐藏原生场景卡面板 |
+| `UI / Light theme` | false | 界面使用白天（浅色）配色（面板顶部开关同步此项） |
 | `Save / Save scene to current author folder` | true | 存卡到当前作者目录 |
 | `Save / Confirm before overwrite` | true | 覆盖数据前弹窗二次确认（面板顶部开关同步此项） |
 
 ## 最近更新
+
+**v1.3**
+
+- 新增夜晚 / 白天双配色：标题栏 `主题：夜晚 / 白天` 一键切换，整棵界面按新色板重建，状态写入配置 `UI / Light theme`
+- 白天主题整体调暗为灰蓝浅色，不再大片纯白
+- 修复切换主题后右侧页码列空白、页码错乱的问题（页码内容签名未随重建清空）
+- 修复白天主题下右键菜单 `读取` 文字看不见（改用强调色）
+- 侧栏选中行底色由胶囊形改为圆角矩形
+- 标题左边缘与路径行、侧栏卡片左对齐
 
 **v1.2**
 
