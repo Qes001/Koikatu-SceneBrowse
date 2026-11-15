@@ -839,9 +839,10 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		}
 		try
 		{
-			// 按当前运行的游戏自动选择版本筛选：KK 只能读 1.0.x，默认只显示 KK 卡；
-			// KKS 两种都能读，保持「全部版本」。用户仍可在版本下拉里手动切换。
-			_verMode = (_isKks ? 0 : 2);
+			// 按当前运行的游戏自动选择版本筛选：KK 只显示 1.0.x（KK），KKS 只显示 1.1.x（KKS）。
+			// KKS 读 KK 卡会被场景保护插件拦截，默认混在一起只会让人误以为筛选没生效。
+			// 需要跨版本时仍可在版本下拉里手动切到「全部版本」。
+			_verMode = (_isKks ? 1 : 2);
 			Log.LogInfo((object)("version filter auto: " + VerNames[Mathf.Clamp(_verMode, 0, VerNames.Length - 1)]));
 		}
 		catch (Exception)
@@ -1501,6 +1502,14 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 				if (loadElapsed > 30f || (flag && loadElapsed > 0.5f))
 				{
 					FinishLoading();
+				}
+				else if (!_loadSawPanelGone && loadElapsed > 8f)
+				{
+					// 读取根本没开始：常见于被其他插件的「场景保护」拦截，或卡与当前游戏版本不符。
+					// 这种情况原生面板不会关闭，不能一直压着加载遮罩，否则之后点什么都像点不动。
+					Log.LogWarning((object)("load never started, abort after " + loadElapsed.ToString("0.0") + "s"));
+					FinishLoading();
+					ShowNotice("读取没有开始：这张卡可能来自其他游戏版本，或被场景保护插件拦截。");
 				}
 				else if (panelGone)
 				{
@@ -3002,6 +3011,12 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 	/// <summary>双按钮询问窗，确认后执行 onYes。</summary>
 	private void ShowAsk(string title, string msg, string yesText, UnityAction onYes)
 	{
+		ShowAsk(title, msg, null, null, yesText, onYes);
+	}
+
+	/// <summary>双按钮询问窗，可在正文下方附一排超链接（label 与 url 一一对应）。</summary>
+	private void ShowAsk(string title, string msg, string[] linkLabels, string[] linkUrls, string yesText, UnityAction onYes)
+	{
 		CloseNotice();
 		RectTransform parent = EnsureOverlayCanvas();
 		if ((Object)(object)parent == (Object)null)
@@ -3019,11 +3034,67 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		Button val2 = ((Component)val).gameObject.AddComponent<Button>();
 		((Selectable)val2).transition = (Selectable.Transition)0;
 		((UnityEvent)val2.onClick).AddListener(new UnityAction(CloseNotice));
-		RectTransform val3 = NewRound("Card", (Transform)(object)val, 540f, 250f, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
-		NewLabel((Transform)(object)val3, title, 480f, 26f, 0f, 82f, 17, ColText, (TextAnchor)4);
-		NewLabel((Transform)(object)val3, msg, 480f, 76f, 0f, 26f, 12, ColSub, (TextAnchor)4);
-		NewButton((Transform)(object)val3, "取消", 120f, 40f, -76f, -78f, new UnityAction(CloseNotice));
-		Button val4 = NewButton((Transform)(object)val3, yesText, 140f, 40f, 76f, -78f, (UnityAction)delegate
+		bool hasLinks = linkLabels != null && linkUrls != null && linkLabels.Length > 0 && linkUrls.Length == linkLabels.Length;
+		RectTransform val3 = NewRound("Card", (Transform)(object)val, 540f, (hasLinks ? 300f : 250f), 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
+		NewLabel((Transform)(object)val3, title, 480f, 26f, 0f, (hasLinks ? 110f : 82f), 17, ColText, (TextAnchor)4);
+		NewLabel((Transform)(object)val3, msg, 480f, 76f, 0f, (hasLinks ? 48f : 26f), 12, ColSub, (TextAnchor)4);
+		if (hasLinks)
+		{
+			// 先按实际文字宽度量一遍，再把「前缀 + 链接」整体水平居中，避免固定宽度留出空洞。
+			float linkY = -6f;
+			float gap = 12f;
+			float prefixGap = 10f;
+			Text prefix = NewLabel((Transform)(object)val3, "SD KKStoKK：", 260f, 24f, 0f, linkY, 12, ColSub, (TextAnchor)3);
+			float prefixW = ((Object)(object)prefix != (Object)null) ? prefix.preferredWidth : 90f;
+			if (!(prefixW > 0f))
+			{
+				prefixW = 90f;
+			}
+			float[] linkW = new float[linkLabels.Length];
+			RectTransform[] linkRt = new RectTransform[linkLabels.Length];
+			for (int i = 0; i < linkLabels.Length; i++)
+			{
+				Button linkBtn = NewLinkButton((Transform)(object)val3, linkLabels[i], linkUrls[i], 60f, 24f, 0f, linkY);
+				Text linkTxt = ButtonLabel(linkBtn);
+				float textW = ((Object)(object)linkTxt != (Object)null) ? linkTxt.preferredWidth : 30f;
+				if (!(textW > 0f))
+				{
+					textW = Mathf.Max(24f, 8f * (float)linkLabels[i].Length);
+				}
+				linkW[i] = textW + 10f;
+				linkRt[i] = ((Component)linkBtn).GetComponent<RectTransform>();
+				linkRt[i].sizeDelta = new Vector2(linkW[i], 24f);
+				Transform underline = linkRt[i].Find("Underline");
+				if ((Object)(object)underline != (Object)null)
+				{
+					RectTransform urt = ((Component)underline).GetComponent<RectTransform>();
+					if ((Object)(object)urt != (Object)null)
+					{
+						urt.sizeDelta = new Vector2(textW, 1f);
+					}
+				}
+			}
+			float total = prefixW;
+			for (int j = 0; j < linkW.Length; j++)
+			{
+				total += prefixGap + linkW[j];
+			}
+			total += gap * (float)Mathf.Max(0, linkW.Length - 1);
+			float cursor = (0f - total) / 2f;
+			if ((Object)(object)prefix != (Object)null)
+			{
+				((Graphic)prefix).rectTransform.sizeDelta = new Vector2(prefixW, 24f);
+				((Graphic)prefix).rectTransform.anchoredPosition = new Vector2(cursor + prefixW / 2f, linkY);
+			}
+			cursor += prefixW + prefixGap;
+			for (int k = 0; k < linkRt.Length; k++)
+			{
+				linkRt[k].anchoredPosition = new Vector2(cursor + linkW[k] / 2f, linkY);
+				cursor += linkW[k] + gap;
+			}
+		}
+		NewButton((Transform)(object)val3, "取消", 120f, 40f, -76f, (hasLinks ? -104f : -78f), new UnityAction(CloseNotice));
+		Button val4 = NewButton((Transform)(object)val3, yesText, 140f, 40f, 76f, (hasLinks ? -104f : -78f), (UnityAction)delegate
 		{
 			CloseNotice();
 			if (onYes != null)
@@ -3032,6 +3103,39 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			}
 		});
 		PaintButton(val4, ColDanger, Color.white);
+	}
+
+	/// <summary>文字样式的超链接按钮（点击用系统浏览器打开）。</summary>
+	private Button NewLinkButton(Transform parent, string label, string url, float w, float h, float x, float y)
+	{
+		RectTransform rt = NewRect("Link_" + label, parent, w, h, x, y, new Color(0f, 0f, 0f, 0f), raycast: true);
+		Button btn = ((Component)rt).gameObject.AddComponent<Button>();
+		((Selectable)btn).transition = (Selectable.Transition)0;
+		NewLabel((Transform)(object)rt, label, w, h, 0f, 0f, 12, ColAccent, (TextAnchor)4);
+		NewRect("Underline", (Transform)(object)rt, w - 6f, 1f, 0f, (0f - h) / 2f + 4f, ColAccentLine, raycast: false);
+		if (!string.IsNullOrEmpty(url))
+		{
+			string target = url;
+			((UnityEvent)btn.onClick).AddListener((UnityAction)delegate
+			{
+				OpenUrl(target);
+			});
+		}
+		return btn;
+	}
+
+	/// <summary>用系统默认浏览器打开链接。</summary>
+	private void OpenUrl(string url)
+	{
+		try
+		{
+			Log.LogInfo((object)("open url: " + url));
+			Application.OpenURL(url);
+		}
+		catch (Exception ex)
+		{
+			Log.LogWarning((object)("open url failed: " + ex.Message));
+		}
 	}
 
 	/// <summary>KK 只能读 1.0.x 卡，KKS 两种都能读；不匹配时二次确认，确认后照常读取。</summary>
@@ -3044,7 +3148,13 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		if (!_isKks && entry.Ver != null && entry.Ver.StartsWith("1.1"))
 		{
 			Log.LogWarning((object)("version mismatch: KKS card in KK -> " + entry.Path));
-			ShowAsk("版本不匹配", "这是 KKS（1.1.x）场景卡，当前运行的是 Koikatsu。\n强行读取可能导致场景异常或卡死，确定继续吗？", "仍要读取", proceed);
+			ShowAsk("版本不匹配", "这是 KKS（1.1.x）场景卡，当前运行的是 Koikatsu。\n强行读取可能导致场景异常或卡死。\n可先用下面的在线工具把卡转成 KK 版：", new string[2] { "Web", "Py" }, new string[2] { "https://github.com/magicFeirl/kks-to-kk-card-online", "https://github.com/astralash/ConvertKKS-CC-to-KK-CC" }, "仍要读取", proceed);
+			return false;
+		}
+		if (_isKks && entry.Ver != null && entry.Ver.StartsWith("1.0"))
+		{
+			Log.LogWarning((object)("version mismatch: KK card in KKS -> " + entry.Path));
+			ShowAsk("版本不匹配", "这是 Koikatsu（1.0.x）场景卡，当前运行的是 Koikatsu Sunshine。\n可能被场景保护插件拦截，或读取后出现异常，确定继续吗？", "仍要读取", proceed);
 			return false;
 		}
 		return true;
@@ -3792,13 +3902,16 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 				}
 				break;
 			}
-			// 版本还没解析出来（Ver == null）的卡先保留：否则首屏会因所有条目都未解析而被全部过滤，
-			// 出现「面板出来了但内容是空白」，等 L1 完成才补上。解析完成后这里会再次刷新过滤。
-			if (_verMode == 1 && entry.Ver != null && entry.Ver.StartsWith("1.0"))
+			// 版本筛选：已知版本严格匹配（1.1.x = KKS，1.0.x = KK）。
+			// L1 还没解析完的卡先保留，否则首屏会因所有条目都未解析而被全部过滤成空白；
+			// 解析完成后仍然没有版本的卡（损坏 / 缓存解析失败）在指定版本下直接隐藏，
+			// 不然它们会同时混进「KKS」和「KK」两个结果里。
+			bool verKnown = !string.IsNullOrEmpty(entry.Ver);
+			if (_verMode == 1 && ((verKnown && !entry.Ver.StartsWith("1.1")) || (!verKnown && _scanComplete)))
 			{
 				continue;
 			}
-			if (_verMode == 2 && entry.Ver != null && entry.Ver.StartsWith("1.1"))
+			if (_verMode == 2 && ((verKnown && !entry.Ver.StartsWith("1.0")) || (!verKnown && _scanComplete)))
 			{
 				continue;
 			}
