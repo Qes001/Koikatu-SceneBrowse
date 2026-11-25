@@ -143,7 +143,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 
 	public const string Name = "KK Scene Browser";
 
-	public const string Version = "1.3.0";
+	public const string Version = "1.3.1";
 
 	internal const string XUnityIgnore = "\u180e";
 
@@ -170,6 +170,9 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 	private ConfigEntry<bool> _ovConfirmCfg;
 
 	private ConfigEntry<bool> _lightThemeCfg;
+
+	/// <summary>兼容模式：开启后完全不拦截读取（不弹版本确认、版本筛选默认「全部」），等同原生面板。</summary>
+	private ConfigEntry<bool> _compatCfg;
 
 	/// <summary>待重建 UI 的标记：换肤后颜色已经写好，等下一帧从 BuildUiStep 起点重来。</summary>
 	private bool _themePending;
@@ -245,6 +248,8 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 	private GameObject _confirmGo;
 
 	private Button _ovConfirmBtn;
+
+	private Button _compatBtn;
 
 	private GameObject _ovCanvasGo;
 
@@ -822,6 +827,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			_saveToAuthor = ((BaseUnityPlugin)this).Config.Bind<bool>("Save", "Save scene to current author folder", true, "保存场景卡时存进「最后读取那张卡所在的作者目录」，而不是 scene 根目录。关闭则回到原生行为（一律存 scene 根）");
 			_ovConfirmCfg = ((BaseUnityPlugin)this).Config.Bind<bool>("Save", "Confirm before overwrite", true, "点「覆盖数据」时先弹出二次确认。可以在确认窗里用开关直接关掉（会写回本配置），也可以在这里手动改回");
 			_lightThemeCfg = ((BaseUnityPlugin)this).Config.Bind<bool>("UI", "Light theme", false, "界面改用白天（浅色）配色，适合在亮环境下看。标题栏「主题」按钮可随时切换");
+			_compatCfg = ((BaseUnityPlugin)this).Config.Bind<bool>("General", "Compatibility mode (no blocking)", false, "兼容模式：开启后不再拦截读取——不弹版本不匹配确认，版本筛选默认「全部」，行为与原生场景卡面板一致。适合多个整合包 / KK 与 KKS 混用的情况。标题栏「兼容模式」按钮可随时切换");
 		}
 		catch (Exception ex)
 		{
@@ -842,7 +848,8 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			// 按当前运行的游戏自动选择版本筛选：KK 只显示 1.0.x（KK），KKS 只显示 1.1.x（KKS）。
 			// KKS 读 KK 卡会被场景保护插件拦截，默认混在一起只会让人误以为筛选没生效。
 			// 需要跨版本时仍可在版本下拉里手动切到「全部版本」。
-			_verMode = (_isKks ? 1 : 2);
+			// 兼容模式（不拦截）下直接给「全部版本」，否则另一版本的卡被筛掉，看起来仍像被插件挡了。
+			_verMode = ((_compatCfg != null && _compatCfg.Value) ? 0 : (_isKks ? 1 : 2));
 			Log.LogInfo((object)("version filter auto: " + VerNames[Mathf.Clamp(_verMode, 0, VerNames.Length - 1)]));
 		}
 		catch (Exception)
@@ -3138,12 +3145,53 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		}
 	}
 
-	/// <summary>KK 只能读 1.0.x 卡，KKS 两种都能读；不匹配时二次确认，确认后照常读取。</summary>
+	/// <summary>兼容模式是否开启：开 = 不拦截，等同原生面板。</summary>
+	private bool CompatOn()
+	{
+		return _compatCfg != null && _compatCfg.Value;
+	}
+
+	/// <summary>标题栏「兼容模式」开关：关掉拦截的同时把版本筛选放回「全部」，否则卡只是被筛掉了。</summary>
+	private void ToggleCompat(Button btn)
+	{
+		bool flag = !CompatOn();
+		if (_compatCfg != null)
+		{
+			_compatCfg.Value = flag;
+		}
+		_verMode = (flag ? 0 : (_isKks ? 1 : 2));
+		Log.LogInfo((object)("compat mode: " + (flag ? "on (no blocking)" : "off")));
+		PaintCompatToggle(btn);
+		UpdateToggleVisuals();
+		RefreshView();
+	}
+
+	private void PaintCompatToggle(Button btn)
+	{
+		if ((Object)(object)btn == (Object)null)
+		{
+			return;
+		}
+		bool flag = CompatOn();
+		Text val = ButtonLabel(btn);
+		if ((Object)(object)val != (Object)null)
+		{
+			val.fontSize = 11;
+			val.text = (flag ? "兼容模式：开" : "兼容模式：关");
+		}
+		PaintButton(btn, flag ? ColAccent : ColField, flag ? Color.white : ColSub);
+	}
+
+	/// <summary>KK 只能读 1.0.x 卡，KKS 两种都能读；不匹配时二次确认，确认后照常读取。兼容模式下不拦截。</summary>
 	private bool CardReadable(Entry entry, UnityAction proceed)
 	{
 		if (entry == null)
 		{
 			return false;
+		}
+		if (CompatOn())
+		{
+			return true;
 		}
 		if (!_isKks && entry.Ver != null && entry.Ver.StartsWith("1.1"))
 		{
@@ -4473,7 +4521,9 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 				}
 				if ((Object)(object)_detailNote != (Object)null)
 				{
-					string text3 = "<color=#FFFFFF00><size=1>\u180e</size></color>" + (flag3 ? "KKS 场景卡 · 本作无法读取" : "KK 场景卡");
+					// 兼容模式不拦截，就不该再标「本作无法读取」；KKS 环境下 KKS 卡本来就能读。
+					bool flag4 = flag3 && !_isKks && !CompatOn();
+					string text3 = "<color=#FFFFFF00><size=1>\u180e</size></color>" + (flag4 ? "KKS 场景卡 · 本作无法读取" : (flag3 ? "KKS 场景卡" : "KK 场景卡"));
 					if (_detailNote.text != text3)
 					{
 						_detailNote.text = text3;
@@ -4908,7 +4958,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 	{
 		RectTransform val3 = _panelInner;
 		float num = 490f;
-		Text val4 = NewLabel((Transform)(object)val3, "SD卡管理器 <size=13><color=#74869A>v1.3 · " + _runtimeTag + "</color></size>", 360f, 32f, PanelLeft + 22f + 180f, num - 26f, 21, ColText, (TextAnchor)3);
+		Text val4 = NewLabel((Transform)(object)val3, "SD卡管理器 <size=13><color=#74869A>v1.3.1 · " + _runtimeTag + "</color></size>", 360f, 32f, PanelLeft + 22f + 180f, num - 26f, 21, ColText, (TextAnchor)3);
 		((Object)val4).name = "Title";
 		_pathLabel = NewLabel((Transform)(object)val3, "", PanelW - 242f, 18f, PanelLeft + 22f + (PanelW - 242f) / 2f, num - 52f, 12, ColDim, (TextAnchor)3);
 		((Object)_pathLabel).name = "PathLabel";
@@ -4938,6 +4988,13 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		Button themeBtn = NewButton((Transform)(object)val3, "", 96f, 26f, 448f, num - 24f, new UnityAction(OnClickTheme));
 		((Object)themeBtn).name = "Btn_Theme";
 		PaintThemeToggle(themeBtn);
+		Button compatBtn = NewButton((Transform)(object)val3, "", 96f, 26f, 350f, num - 24f, (UnityAction)delegate
+		{
+			ToggleCompat(_compatBtn);
+		});
+		_compatBtn = compatBtn;
+		((Object)_compatBtn).name = "Btn_CompatMode";
+		PaintCompatToggle(_compatBtn);
 		NewRect("Sep1", (Transform)(object)val3, PanelW - 56f, 1f, 0f, 422f, ColLine, raycast: false);
 	}
 
