@@ -22,7 +22,8 @@ $refNames = @(
     "$managed\UnityEngine.UI.dll",
     "$managed\Assembly-CSharp.dll",
     "$core\BepInEx.dll",
-    "$core\0Harmony.dll"
+    "$core\0Harmony.dll",
+    "$GameRoot\BepInEx\plugins\KKAPI.dll"
 )
 foreach ($r in $refNames) { if (-not (Test-Path $r)) { throw "missing reference: $r" } }
 

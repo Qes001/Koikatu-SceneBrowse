@@ -21,10 +21,10 @@ using UnityEngine.UI;
 
 namespace KK_SceneBrowser;
 
-[BepInPlugin("kk.scene.browser", "KK Scene Browser", "1.3.0")]
+[BepInPlugin("kk.scene.browser", "KK Scene Browser", "1.3.2")]
 [BepInProcess("CharaStudio.exe")]
 [DefaultExecutionOrder(10000)]
-public class SceneBrowserPlugin : BaseUnityPlugin
+public partial class SceneBrowserPlugin : BaseUnityPlugin
 {
 	private class IdxRec
 	{
@@ -143,11 +143,17 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 
 	public const string Name = "KK Scene Browser";
 
-	public const string Version = "1.3.1";
+	public const string Version = "1.3.2";
 
 	internal const string XUnityIgnore = "\u180e";
 
 	private const string XUnityMark = "<color=#FFFFFF00><size=1>\u180e</size></color>";
+
+	/// <summary>按当前界面语言返回文案；英文模式下未录入的条目保留中文原样。</summary>
+	private static string L(string zh)
+	{
+		return UiLang.T(zh);
+	}
 
 	internal static SceneBrowserPlugin Instance;
 
@@ -174,8 +180,19 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 	/// <summary>兼容模式：开启后完全不拦截读取（不弹版本确认、版本筛选默认「全部」），等同原生面板。</summary>
 	private ConfigEntry<bool> _compatCfg;
 
+	/// <summary>IMGUI 悬浮窗的独立开关快捷键（无需先点 Studio 原生的「读取」）。</summary>
+	private ConfigEntry<KeyboardShortcut> _imHotkeyCfg;
+
+	/// <summary>界面语言：zh=中文，en=English（右上角按钮同步此项）。</summary>
+	private ConfigEntry<string> _langCfg;
+
 	/// <summary>待重建 UI 的标记：换肤后颜色已经写好，等下一帧从 BuildUiStep 起点重来。</summary>
 	private bool _themePending;
+
+	/// <summary>切换语言后等下一帧在 Update 里重建 UI，避免在按钮点击回调中途销毁界面。</summary>
+	private bool _langPending;
+
+	private bool _headerFitted;
 
 	private static Component _panel;
 
@@ -221,7 +238,10 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 
 	private float _gridFade = 1f;
 
-	private bool _noGridFade;
+	private float _gridFadeElapsed;
+
+	/// <summary>每张卡片的淡入进度（秒，负值表示错峰延迟），按格子索引记录。</summary>
+	private readonly Dictionary<int, float> _cellFade = new Dictionary<int, float>();
 
 	private Font _font;
 
@@ -250,6 +270,12 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 	private Button _ovConfirmBtn;
 
 	private Button _compatBtn;
+
+	private Button _langBtn;
+
+	private Button _themeBtn;
+
+	private Button _refreshBtn;
 
 	private GameObject _ovCanvasGo;
 
@@ -311,11 +337,23 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 
 	private readonly Dictionary<string, IdxRec> _idx = new Dictionary<string, IdxRec>(StringComparer.OrdinalIgnoreCase);
 
-	private static readonly string[] VerNames = new string[3] { "全部", "KKS", "KK" };
+	private static string[] VerNames = new string[3] { L("全部"), "KKS", "KK" };
 
-	private static readonly string[] SizeNames = new string[5] { "全部", "< 5MB", "5–20MB", "20–50MB", "> 50MB" };
+	private static string[] SizeNames = new string[5] { L("全部"), "< 5MB", L("5–20MB"), L("20–50MB"), "> 50MB" };
 
-	private static readonly string[] DurNames = new string[6] { "全部", "< 10 秒", "10–15 秒", "15–30 秒", "30–60 秒", "> 60 秒" };
+	private static string[] DurNames = new string[6] { L("全部"), L("< 10 秒"), L("10–15 秒"), L("15–30 秒"), L("30–60 秒"), L("> 60 秒") };
+
+	private static void RefreshLangArrays()
+	{
+		VerNames[0] = L("全部");
+		SizeNames[0] = L("全部");
+		DurNames[0] = L("全部");
+		DurNames[1] = L("< 10 秒");
+		DurNames[2] = L("10–15 秒");
+		DurNames[3] = L("15–30 秒");
+		DurNames[4] = L("30–60 秒");
+		DurNames[5] = L("> 60 秒");
+	}
 
 	private GameObject _dropGo;
 
@@ -385,9 +423,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 
 	private readonly List<string> _sideKeys = new List<string>();
 
-	private readonly List<SideRow> _sideQueue = new List<SideRow>();
-
-	private int _sideQueueIdx;
+	private readonly List<SideRow> _sideRowDefs = new List<SideRow>();
 
 	private GameObject _detailGo;
 
@@ -476,6 +512,10 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 	private Button _searchModeBtn;
 
 	private Text _searchPlaceholder;
+
+	private GameObject _searchClearGo;
+
+	private Text _colCountLabel;
 
 	private string _lastAuthor;
 
@@ -662,6 +702,8 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 
 	private const float KnobD = 16f;
 
+	private static readonly Color OnAccent = new Color(0.04f, 0.13f, 0.13f, 1f);
+
 	private static Color ColBg;
 
 	private static Color ColPanel;
@@ -744,7 +786,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		ColSideSel = UiTheme.Hover;
 		ColSideRow = UiTheme.TextSub;
 		ColGold = UiTheme.Gold;
-		MultiCardCol = (UiTheme.Light ? new Color32(0xD0, 0xDF, 0xEE, 0xFF) : new Color32(0x1F, 0x33, 0x45, 0xFF));
+		MultiCardCol = (UiTheme.Light ? new Color32(0xD4, 0xE8, 0xE5, 0xFF) : new Color32(0x1E, 0x36, 0x37, 0xFF));
 		ColMulti = UiTheme.Hover;
 	}
 
@@ -828,6 +870,10 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			_ovConfirmCfg = ((BaseUnityPlugin)this).Config.Bind<bool>("Save", "Confirm before overwrite", true, "点「覆盖数据」时先弹出二次确认。可以在确认窗里用开关直接关掉（会写回本配置），也可以在这里手动改回");
 			_lightThemeCfg = ((BaseUnityPlugin)this).Config.Bind<bool>("UI", "Light theme", false, "界面改用白天（浅色）配色，适合在亮环境下看。标题栏「主题」按钮可随时切换");
 			_compatCfg = ((BaseUnityPlugin)this).Config.Bind<bool>("General", "Compatibility mode (no blocking)", false, "兼容模式：开启后不再拦截读取——不弹版本不匹配确认，版本筛选默认「全部」，行为与原生场景卡面板一致。适合多个整合包 / KK 与 KKS 混用的情况。标题栏「兼容模式」按钮可随时切换");
+			_imHotkeyCfg = ((BaseUnityPlugin)this).Config.Bind<KeyboardShortcut>("UI", "Browser close shortcut", new KeyboardShortcut(KeyCode.F12), "Studio 内快速关闭本面板的快捷键；重新打开仍通过原生「读取 → 场景卡」入口。默认 F12（避开整合包里常用的 F6~F11）");
+			_langCfg = ((BaseUnityPlugin)this).Config.Bind<string>("UI", "Language", "zh", new ConfigDescription("界面语言：zh=中文，en=English（右上角按钮可随时切换）", (AcceptableValueBase)(object)new AcceptableValueList<string>(new string[2] { "zh", "en" }), new object[0]));
+			UiLang.Set(_langCfg.Value);
+			RefreshLangArrays();
 		}
 		catch (Exception ex)
 		{
@@ -944,6 +990,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		LoadColls();
 		IndexLoad();
 		LoadLastPos();
+		ImInit();
 	}
 
 	private void PatchXUnity()
@@ -1199,16 +1246,21 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			{
 				_panelAlphaArmed = false;
 			}
-			if ((Object)(object)Instance != (Object)null && Instance._enabled != null && Instance._enabled.Value)
+		if ((Object)(object)Instance != (Object)null && Instance._enabled != null && Instance._enabled.Value)
+		{
+			Instance._needsRefresh = true;
+			if (flag)
 			{
-				Instance._needsRefresh = true;
-				if (flag)
-				{
-					Log.LogInfo((object)"scene panel opened");
-				}
-				// 面板刚打开的同一帧就强制隐藏原生 UI，避免原生界面先露一帧。
-				Instance.HideNativeVisuals(true);
+				Log.LogInfo((object)"scene panel opened");
 			}
+			if (Instance._imEnabled)
+			{
+				Instance.ImOnNativePanelOpen();
+				return;
+			}
+			// 面板刚打开的同一帧就强制隐藏原生 UI，避免原生界面先露一帧。
+			Instance.HideNativeVisuals(true);
+		}
 		}
 		catch (Exception ex)
 		{
@@ -1476,6 +1528,11 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 
 	private void Update()
 	{
+		if (_imEnabled)
+		{
+			ImUpdate();
+			return;
+		}
 		try
 		{
 			if (_enabled == null || !_enabled.Value)
@@ -1487,7 +1544,17 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 				_themePending = false;
 				RebuildUi();
 			}
+			if (_langPending && !_loading)
+			{
+				_langPending = false;
+				RebuildUi();
+			}
 			TryPatchBrowserFolders();
+			if (!_loading && _imHotkeyCfg != null && _imHotkeyCfg.Value.IsDown() && (Object)(object)_rootGo != (Object)null && _rootGo.activeSelf)
+			{
+				OnClickClose();
+				return;
+			}
 			if (_loading)
 			{
 				AnimateLoading();
@@ -1516,7 +1583,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 					// 这种情况原生面板不会关闭，不能一直压着加载遮罩，否则之后点什么都像点不动。
 					Log.LogWarning((object)("load never started, abort after " + loadElapsed.ToString("0.0") + "s"));
 					FinishLoading();
-					ShowNotice("读取没有开始：这张卡可能来自其他游戏版本，或被场景保护插件拦截。");
+					ShowNotice(L("读取没有开始：这张卡可能来自其他游戏版本，或被场景保护插件拦截。"));
 				}
 				else if (panelGone)
 				{
@@ -1566,6 +1633,11 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			if ((Object)(object)_rootGo != (Object)null)
 			{
 				ShowRoot();
+			}
+			if (!_headerFitted)
+			{
+				_headerFitted = true;
+				FitHeaderButtons();
 			}
 			// 面板内容淡入，配合分帧构建形成「框架先到、按钮标题内容渐次填入」的过渡。
 			if ((Object)(object)_panelInnerGroup != (Object)null && _panelFade < 1f)
@@ -1633,10 +1705,14 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			}
 			PumpThumbnails();
 			UpdateScrollAndCells();
+			AnimateCellFades();
 			if ((Object)(object)_gridFadeGroup != (Object)null && _gridFade < 1f)
 			{
-				// 内容切换过渡：快速淡入，避免生硬跳变。
-				_gridFade = Mathf.Min(1f, _gridFade + Time.unscaledDeltaTime * 9f);
+				// 切换目录/筛选时整块网格轻微缓出淡入，不做大幅变暗，避免看起来像重新加载。
+				_gridFadeElapsed += Time.unscaledDeltaTime;
+				float t = Mathf.Clamp01(_gridFadeElapsed / 0.22f);
+				float eased = 1f - (1f - t) * (1f - t) * (1f - t);
+				_gridFade = (t >= 1f) ? 1f : (0.80f + 0.20f * eased);
 				_gridFadeGroup.alpha = _gridFade;
 			}
 			if (_scanDone != _lastScanDone)
@@ -1654,7 +1730,6 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 				_sideDirty = false;
 				RebuildSideList();
 			}
-			PumpSideRows();
 			HandleKeys();
 			if (Input.GetMouseButtonDown(0) && (Object)(object)_dropGo != (Object)null && Time.frameCount != _dropFrame)
 			{
@@ -1694,7 +1769,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			}
 			if ((Object)(object)_countLabel != (Object)null)
 			{
-				string text = "<color=#FFFFFF00><size=1>\u180e</size></color>" + _view.Count + " / " + AllCount() + " 张";
+				string text = "<color=#FFFFFF00><size=1>\u180e</size></color>" + _view.Count + " / " + AllCount() + L(" 张");
 				if (_countLabel.text != text)
 				{
 					_countLabel.text = text;
@@ -1702,7 +1777,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			}
 			if ((Object)(object)_statusLabel != (Object)null)
 			{
-				string text2 = ((_searchText.Length > 0) ? ("搜索「" + _searchText + "」  " + _view.Count + " 张  ·  Esc 关闭") : ((!_scanRunning) ? (_scanComplete ? ("已索引 " + AllCount() + " 张") : "") : ("索引中  " + _scanDone + " / " + AllCount())));
+				string text2 = ((_searchText.Length > 0) ? (L("搜索「") + _searchText + L("」  ") + _view.Count + L(" 张  ·  Esc 关闭")) : ((!_scanRunning) ? (_scanComplete ? (L("已索引 ") + AllCount() + L(" 张")) : "") : (L("索引中  ") + _scanDone + " / " + AllCount())));
 				string text3 = "<color=#FFFFFF00><size=1>\u180e</size></color>" + text2;
 				if (_statusLabel.text != text3)
 				{
@@ -1717,7 +1792,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			stringBuilder.Append("UserData / studio / scene");
 			if (_author != null)
 			{
-				stringBuilder.Append(" / ").Append((_author.Length == 0) ? "未分类" : _author);
+				stringBuilder.Append(" / ").Append((_author.Length == 0) ? L("未分类") : _author);
 				if (!string.IsNullOrEmpty(_sub))
 				{
 					stringBuilder.Append(" / ").Append(_sub);
@@ -1726,15 +1801,15 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			stringBuilder.Append("   ·   ");
 			if (_dirCount > 0)
 			{
-				stringBuilder.Append(_dirCount).Append(" 个目录   ·   ");
+				stringBuilder.Append(_dirCount).Append(L(" 个目录   ·   "));
 			}
-			stringBuilder.Append(AllCount()).Append(" 张   ·   ").Append(FormatSize(TotalSize()));
+			stringBuilder.Append(AllCount()).Append(L(" 张   ·   ")).Append(FormatSize(TotalSize()));
 			if (_saveToAuthor != null && _saveToAuthor.Value)
 			{
 				string text4 = SaveTargetText(SceneRoot());
 				if (text4.Length > 0)
 				{
-					stringBuilder.Append("   ·   存卡 → ").Append(text4);
+					stringBuilder.Append(L("   ·   存卡 → ")).Append(text4);
 				}
 			}
 			string text5 = "<color=#FFFFFF00><size=1>\u180e</size></color>" + stringBuilder.ToString();
@@ -2109,6 +2184,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 
 	private void ShowRoot()
 	{
+		if (_imEnabled) return;
 		ApplyCanvasOrder();
 		if ((Object)(object)_rootGo != (Object)null && !_rootGo.activeSelf)
 		{
@@ -2119,6 +2195,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 
 	private void HideRoot()
 	{
+		if (_imEnabled) return;
 		if ((Object)(object)_rootGo != (Object)null && _rootGo.activeSelf)
 		{
 			_rootGo.SetActive(false);
@@ -2297,7 +2374,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		}
 		string text3 = root.TrimEnd('\\');
 		string text4 = ((text2.Length > text3.Length) ? text2.Substring(text3.Length).TrimStart('\\') : "");
-		_saveTargetText = ((text4.Length == 0) ? "scene 根" : text4);
+		_saveTargetText = ((text4.Length == 0) ? L("scene 根") : text4);
 		return _saveTargetText;
 	}
 
@@ -2468,7 +2545,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			GameObject val5 = Object.Instantiate<GameObject>(((Component)val).gameObject, parent);
 			((Object)val5).name = "Btn_OverwriteData";
 			val5.transform.SetSiblingIndex(siblingIndex + 1);
-			SetAllTexts(val5.transform, "覆盖数据");
+			SetAllTexts(val5.transform, L("覆盖数据"));
 			Button component = val5.GetComponent<Button>();
 			if ((Object)(object)component != (Object)null)
 			{
@@ -2936,6 +3013,17 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 	/// <summary>覆盖保存前的二次确认窗，窗内带「覆盖前二次确认」开关（写入配置，立即生效）。</summary>
 	private void ShowOverwriteConfirm()
 	{
+		if (_imEnabled)
+		{
+			_imDialog = new ImDialog
+			{
+				Title = L("确定覆盖保存？"),
+				Msg = Clip(Path.GetFileName(_lastScenePath), 40) + L("\n原卡文件会被直接替换，且无法从本插件恢复"),
+				YesText = L("覆盖保存"),
+				OnYes = (UnityAction)DoOverwrite
+			};
+			return;
+		}
 		CloseOverwriteConfirm();
 		RectTransform ovCanvas = EnsureOverlayCanvas();
 		if ((Object)(object)ovCanvas == (Object)null)
@@ -2945,7 +3033,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			return;
 		}
 		Log.LogInfo((object)("overwrite confirm: show (" + Path.GetFileName(_lastScenePath) + ")"));
-		RectTransform val = NewRect("OverwriteConfirm", (Transform)(object)ovCanvas, 0f, 0f, 0f, 0f, new Color(0f, 0f, 0f, 0.55f), raycast: true);
+		RectTransform val = NewRect("OverwriteConfirm", (Transform)(object)ovCanvas, 0f, 0f, 0f, 0f, new Color(0f, 0f, 0f, UiTheme.Light ? 0.38f : 0.58f), raycast: true);
 		val.anchorMin = Vector2.zero;
 		val.anchorMax = Vector2.one;
 		val.pivot = new Vector2(0.5f, 0.5f);
@@ -2956,22 +3044,27 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		Button val2 = ((Component)val).gameObject.AddComponent<Button>();
 		((Selectable)val2).transition = (Selectable.Transition)0;
 		((UnityEvent)val2.onClick).AddListener(new UnityAction(CloseOverwriteConfirm));
-		RectTransform val3 = NewRound("Card", (Transform)(object)val, 500f, 240f, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
-		NewLabel((Transform)(object)val3, "确定覆盖保存？", 440f, 26f, 0f, 86f, 17, ColText, (TextAnchor)4);
+		RectTransform val3 = NewCard("Card", (Transform)(object)val, 500f, 240f, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
+		NewLabel((Transform)(object)val3, L("确定覆盖保存？"), 440f, 26f, 0f, 86f, 17, ColText, (TextAnchor)4);
 		NewLabel((Transform)(object)val3, Clip(Path.GetFileName(_lastScenePath), 40), 440f, 20f, 0f, 58f, 12, ColSub, (TextAnchor)4);
-		NewLabel((Transform)(object)val3, "原卡文件会被直接替换，且无法从本插件恢复", 440f, 20f, 0f, 32f, 12, ColDim, (TextAnchor)4);
-		NewButton((Transform)(object)val3, "取消", 120f, 40f, -72f, -58f, new UnityAction(CloseOverwriteConfirm));
-		Button val4 = NewButton((Transform)(object)val3, "覆盖保存", 140f, 40f, 72f, -58f, (UnityAction)delegate
+		NewLabel((Transform)(object)val3, L("原卡文件会被直接替换，且无法从本插件恢复"), 440f, 20f, 0f, 32f, 12, ColDim, (TextAnchor)4);
+		NewButton((Transform)(object)val3, L("取消"), 120f, 40f, -72f, -58f, new UnityAction(CloseOverwriteConfirm));
+		Button val4 = NewButton((Transform)(object)val3, L("覆盖保存"), 140f, 40f, 72f, -58f, (UnityAction)delegate
 		{
 			CloseOverwriteConfirm();
 			DoOverwrite();
 		});
 		((Object)val4).name = "Btn_OverwriteConfirmYes";
-		PaintButton(val4, ColDanger, Color.white);
+		PaintButton(val4, ColAccent, OnAccent);
 	}
 
 	private void CloseOverwriteConfirm()
 	{
+		if (_imEnabled)
+		{
+			if (_imDialog != null && _imDialog.YesText == L("覆盖保存")) _imDialog = null;
+			return;
+		}
 		if ((Object)(object)_ovConfirmGo != (Object)null)
 		{
 			Object.Destroy((Object)(object)_ovConfirmGo);
@@ -2982,13 +3075,19 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 	/// <summary>单按钮提示窗，挂在高层 Overlay Canvas 上，不随面板显隐。</summary>
 	private void ShowNotice(string msg)
 	{
+		if (_imEnabled)
+		{
+			_imNotice = msg;
+			_imNoticeUntil = Time.realtimeSinceStartup + 6f;
+			return;
+		}
 		CloseNotice();
 		RectTransform parent = EnsureOverlayCanvas();
 		if ((Object)(object)parent == (Object)null)
 		{
 			return;
 		}
-		RectTransform val = NewRect("Notice", (Transform)(object)parent, 0f, 0f, 0f, 0f, new Color(0f, 0f, 0f, 0.55f), raycast: true);
+		RectTransform val = NewRect("Notice", (Transform)(object)parent, 0f, 0f, 0f, 0f, new Color(0f, 0f, 0f, UiTheme.Light ? 0.38f : 0.58f), raycast: true);
 		val.anchorMin = Vector2.zero;
 		val.anchorMax = Vector2.one;
 		val.pivot = new Vector2(0.5f, 0.5f);
@@ -2999,15 +3098,20 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		Button val2 = ((Component)val).gameObject.AddComponent<Button>();
 		((Selectable)val2).transition = (Selectable.Transition)0;
 		((UnityEvent)val2.onClick).AddListener(new UnityAction(CloseNotice));
-		RectTransform val3 = NewRound("Card", (Transform)(object)val, 520f, 220f, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
-		NewLabel((Transform)(object)val3, "无法读取这张卡", 460f, 26f, 0f, 68f, 17, ColText, (TextAnchor)4);
+		RectTransform val3 = NewCard("Card", (Transform)(object)val, 520f, 220f, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
+		NewLabel((Transform)(object)val3, L("无法读取这张卡"), 460f, 26f, 0f, 68f, 17, ColText, (TextAnchor)4);
 		NewLabel((Transform)(object)val3, msg, 460f, 64f, 0f, 18f, 12, ColSub, (TextAnchor)4);
-		Button val4 = NewButton((Transform)(object)val3, "知道了", 140f, 40f, 0f, -68f, new UnityAction(CloseNotice));
-		PaintButton(val4, ColAccent, Color.white);
+		Button val4 = NewButton((Transform)(object)val3, L("知道了"), 140f, 40f, 0f, -68f, new UnityAction(CloseNotice));
+		PaintButton(val4, ColAccent, OnAccent);
 	}
 
 	private void CloseNotice()
 	{
+		if (_imEnabled)
+		{
+			_imNotice = null;
+			return;
+		}
 		if ((Object)(object)_noticeGo != (Object)null)
 		{
 			Object.Destroy((Object)(object)_noticeGo);
@@ -3024,13 +3128,26 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 	/// <summary>双按钮询问窗，可在正文下方附一排超链接（label 与 url 一一对应）。</summary>
 	private void ShowAsk(string title, string msg, string[] linkLabels, string[] linkUrls, string yesText, UnityAction onYes)
 	{
+		if (_imEnabled)
+		{
+			_imDialog = new ImDialog
+			{
+				Title = title,
+				Msg = msg,
+				YesText = yesText ?? L("确定"),
+				LinkLabels = linkLabels,
+				LinkUrls = linkUrls,
+				OnYes = onYes
+			};
+			return;
+		}
 		CloseNotice();
 		RectTransform parent = EnsureOverlayCanvas();
 		if ((Object)(object)parent == (Object)null)
 		{
 			return;
 		}
-		RectTransform val = NewRect("Notice", (Transform)(object)parent, 0f, 0f, 0f, 0f, new Color(0f, 0f, 0f, 0.55f), raycast: true);
+		RectTransform val = NewRect("Notice", (Transform)(object)parent, 0f, 0f, 0f, 0f, new Color(0f, 0f, 0f, UiTheme.Light ? 0.38f : 0.58f), raycast: true);
 		val.anchorMin = Vector2.zero;
 		val.anchorMax = Vector2.one;
 		val.pivot = new Vector2(0.5f, 0.5f);
@@ -3042,7 +3159,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		((Selectable)val2).transition = (Selectable.Transition)0;
 		((UnityEvent)val2.onClick).AddListener(new UnityAction(CloseNotice));
 		bool hasLinks = linkLabels != null && linkUrls != null && linkLabels.Length > 0 && linkUrls.Length == linkLabels.Length;
-		RectTransform val3 = NewRound("Card", (Transform)(object)val, 540f, (hasLinks ? 300f : 250f), 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
+		RectTransform val3 = NewCard("Card", (Transform)(object)val, 540f, (hasLinks ? 300f : 250f), 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
 		NewLabel((Transform)(object)val3, title, 480f, 26f, 0f, (hasLinks ? 110f : 82f), 17, ColText, (TextAnchor)4);
 		NewLabel((Transform)(object)val3, msg, 480f, 76f, 0f, (hasLinks ? 48f : 26f), 12, ColSub, (TextAnchor)4);
 		if (hasLinks)
@@ -3051,7 +3168,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			float linkY = -6f;
 			float gap = 12f;
 			float prefixGap = 10f;
-			Text prefix = NewLabel((Transform)(object)val3, "SD KKStoKK：", 260f, 24f, 0f, linkY, 12, ColSub, (TextAnchor)3);
+			Text prefix = NewLabel((Transform)(object)val3, L("SD KKStoKK："), 260f, 24f, 0f, linkY, 12, ColSub, (TextAnchor)3);
 			float prefixW = ((Object)(object)prefix != (Object)null) ? prefix.preferredWidth : 90f;
 			if (!(prefixW > 0f))
 			{
@@ -3100,7 +3217,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 				cursor += linkW[k] + gap;
 			}
 		}
-		NewButton((Transform)(object)val3, "取消", 120f, 40f, -76f, (hasLinks ? -104f : -78f), new UnityAction(CloseNotice));
+		NewButton((Transform)(object)val3, L("取消"), 120f, 40f, -76f, (hasLinks ? -104f : -78f), new UnityAction(CloseNotice));
 		Button val4 = NewButton((Transform)(object)val3, yesText, 140f, 40f, 76f, (hasLinks ? -104f : -78f), (UnityAction)delegate
 		{
 			CloseNotice();
@@ -3109,7 +3226,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 				onYes.Invoke();
 			}
 		});
-		PaintButton(val4, ColDanger, Color.white);
+		PaintButton(val4, ColAccent, OnAccent);
 	}
 
 	/// <summary>文字样式的超链接按钮（点击用系统浏览器打开）。</summary>
@@ -3173,13 +3290,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			return;
 		}
 		bool flag = CompatOn();
-		Text val = ButtonLabel(btn);
-		if ((Object)(object)val != (Object)null)
-		{
-			val.fontSize = 11;
-			val.text = (flag ? "兼容模式：开" : "兼容模式：关");
-		}
-		PaintButton(btn, flag ? ColAccent : ColField, flag ? Color.white : ColSub);
+		PaintPill(btn, flag, flag ? L("兼容模式：开") : L("兼容模式：关"));
 	}
 
 	/// <summary>KK 只能读 1.0.x 卡，KKS 两种都能读；不匹配时二次确认，确认后照常读取。兼容模式下不拦截。</summary>
@@ -3196,13 +3307,13 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		if (!_isKks && entry.Ver != null && entry.Ver.StartsWith("1.1"))
 		{
 			Log.LogWarning((object)("version mismatch: KKS card in KK -> " + entry.Path));
-			ShowAsk("版本不匹配", "这是 KKS（1.1.x）场景卡，当前运行的是 Koikatsu。\n强行读取可能导致场景异常或卡死。\n可先用下面的在线工具把卡转成 KK 版：", new string[2] { "Web", "Py" }, new string[2] { "https://github.com/magicFeirl/kks-to-kk-card-online", "https://github.com/astralash/ConvertKKS-CC-to-KK-CC" }, "仍要读取", proceed);
+			ShowAsk(L("版本不匹配"), L("这是 KKS（1.1.x）场景卡，当前运行的是 Koikatsu。\n强行读取可能导致场景异常或卡死。\n可先用下面的在线工具把卡转成 KK 版："), new string[2] { "Web", "Py" }, new string[2] { "https://github.com/magicFeirl/kks-to-kk-card-online", "https://github.com/astralash/ConvertKKS-CC-to-KK-CC" }, L("仍要读取"), proceed);
 			return false;
 		}
 		if (_isKks && entry.Ver != null && entry.Ver.StartsWith("1.0"))
 		{
 			Log.LogWarning((object)("version mismatch: KK card in KKS -> " + entry.Path));
-			ShowAsk("版本不匹配", "这是 Koikatsu（1.0.x）场景卡，当前运行的是 Koikatsu Sunshine。\n可能被场景保护插件拦截，或读取后出现异常，确定继续吗？", "仍要读取", proceed);
+			ShowAsk(L("版本不匹配"), L("这是 Koikatsu（1.0.x）场景卡，当前运行的是 Koikatsu Sunshine。\n可能被场景保护插件拦截，或读取后出现异常，确定继续吗？"), L("仍要读取"), proceed);
 			return false;
 		}
 		return true;
@@ -3225,11 +3336,16 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			return;
 		}
 		bool flag = _ovConfirmCfg == null || _ovConfirmCfg.Value;
+		if (compact)
+		{
+			PaintPill(btn, flag, flag ? L("覆盖确认：开") : L("覆盖确认：关"));
+			return;
+		}
 		Text val = ButtonLabel(btn);
 		if ((Object)(object)val != (Object)null)
 		{
-			val.fontSize = (compact ? 11 : 12);
-			val.text = (flag ? (compact ? "覆盖确认：开" : "覆盖前二次确认：开") : (compact ? "覆盖确认：关" : "覆盖前二次确认：关"));
+			val.fontSize = 12;
+			val.text = (flag ? L("覆盖前二次确认：开") : L("覆盖前二次确认：关"));
 		}
 		PaintButton(btn, flag ? ColAccent : ColField, flag ? Color.white : ColSub);
 	}
@@ -3244,6 +3360,12 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		}
 		UiTheme.SetLight(light);
 		ApplyPalette();
+		// 已打开的弹层挂在独立 Overlay Canvas 上，不会随主面板重建，关闭让它们下次按新主题重建。
+		CloseOverwriteConfirm();
+		CloseNotice();
+		CloseInput();
+		CloseCollPicker();
+		CloseDrop();
 		_themePending = true;
 	}
 
@@ -3253,13 +3375,28 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		{
 			return;
 		}
-		Text val = ButtonLabel(btn);
-		if ((Object)(object)val != (Object)null)
+		PaintPill(btn, UiTheme.Light, UiTheme.Light ? L("主题：白天") : L("主题：夜晚"));
+	}
+
+	/// <summary>切换中文 / English：写回配置后整棵 UI 按新语言重建。</summary>
+	private void OnClickLang()
+	{
+		UiLang.Toggle();
+		if (_langCfg != null)
 		{
-			val.fontSize = 11;
-			val.text = (UiTheme.Light ? "主题：白天" : "主题：夜晚");
+			_langCfg.Value = UiLang.Code;
 		}
-		PaintButton(btn, ColField, ColSub);
+		RefreshLangArrays();
+		_langPending = true;
+	}
+
+	private void PaintLangToggle(Button btn)
+	{
+		if ((Object)(object)btn == (Object)null)
+		{
+			return;
+		}
+		PaintPill(btn, UiLang.Current == UiLang.Lang.En, (UiLang.Current == UiLang.Lang.Zh) ? "语言：中文" : "Lang: EN");
 	}
 
 	/// <summary>颜色在构建时写进各控件，换肤只能整棵拆掉重来（下一次 Update 起分帧重建）。</summary>
@@ -3270,9 +3407,11 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		_uiStage = 0;
 		_panelFade = 1f;
 		_gridFade = 1f;
+		_gridFadeElapsed = 0f;
 		_needsRefresh = true;
 		// 页码按钮是新建的，内容签名必须清掉，否则 UpdatePager 会以为已经刷过而整列留空。
 		_pageSig = null;
+		_headerFitted = false;
 		_panelInner = null;
 		_panelInnerGroup = null;
 		_rootRect = null;
@@ -3282,6 +3421,18 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		_sbTrack = null;
 		_sbThumb = null;
 		_pageGo = null;
+		// 整棵 UI 会被销毁重建：必须同时清空原地复用的侧栏行缓存，否则旧行引用全部失效，侧栏再也建不出目录。
+		_sideHead = null;
+		_sideContent = null;
+		_sideViewport = null;
+		_sideRows.Clear();
+		_sideRowTexts.Clear();
+		_sideRowCounts.Clear();
+		_sideSelBgs.Clear();
+		_sideKeys.Clear();
+		_sideRowDefs.Clear();
+		_detailVals.Clear();
+		_sideDirty = true;
 		if ((Object)(object)_rootGo != (Object)null)
 		{
 			Object.Destroy((Object)(object)_rootGo);
@@ -4098,10 +4249,51 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			_pendingScroll = -1f;
 			Log.LogInfo((object)("restore scroll: " + _scrollY));
 		}
-		if (!_noGridFade)
+		// 切换作者 / 目录 / 筛选 / 排序时轻微淡入，配合逐卡错峰淡入，避免硬切也避免整体闪暗。
+		_gridFade = 0.80f;
+		_gridFadeElapsed = 0f;
+		if ((Object)(object)_gridFadeGroup != (Object)null)
 		{
-			// 切换文件夹 / 筛选 / 排序 / 翻页时让内容淡入，避免生硬替换。
-			_gridFade = 0.2f;
+			_gridFadeGroup.alpha = _gridFade;
+		}
+	}
+
+	private float CellFadeDelay(int idx)
+	{
+		return Mathf.Min(0.10f, (idx % Mathf.Max(1, _cols)) * 0.018f + (idx / Mathf.Max(1, _cols)) * 0.012f);
+	}
+
+	private void AnimateCellFades()
+	{
+		if (_cellFade.Count == 0) return;
+		float dt = Time.unscaledDeltaTime;
+		List<int> keys = new List<int>(_cellFade.Keys);
+		for (int i = 0; i < keys.Count; i++)
+		{
+			int key = keys[i];
+			float t = _cellFade[key] + dt;
+			GameObject cell;
+			if (!_cells.TryGetValue(key, out cell) || (Object)(object)cell == (Object)null)
+			{
+				_cellFade.Remove(key);
+				continue;
+			}
+			CanvasGroup cg = cell.GetComponent<CanvasGroup>();
+			if ((Object)(object)cg == (Object)null)
+			{
+				_cellFade.Remove(key);
+				continue;
+			}
+			if (t < 0f)
+			{
+				_cellFade[key] = t;
+				continue;
+			}
+			float p = Mathf.Clamp01(t / 0.26f);
+			float eased = 1f - (1f - p) * (1f - p) * (1f - p);
+			cg.alpha = (p >= 1f) ? 1f : (0.50f + 0.50f * eased);
+			if (p >= 1f) _cellFade.Remove(key);
+			else _cellFade[key] = t;
 		}
 	}
 
@@ -4297,6 +4489,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 				Object.Destroy((Object)(object)value);
 			}
 			_cells.Remove(list2[k]);
+			_cellFade.Remove(list2[k]);
 		}
 		_contentRect.anchoredPosition = new Vector2(0f, _scrollY);
 		if ((Object)(object)_sbThumb != (Object)null && (Object)(object)_sbTrack != (Object)null)
@@ -4407,7 +4600,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 				string text2 = FormatSize(entry.Size);
 				if (entry.ObjCount > 0)
 				{
-					text2 = text2 + "  ·  " + entry.ObjCount + " 对象";
+					text2 = text2 + L("  ·  ") + entry.ObjCount + L(" 对象");
 				}
 				int num5 = Mathf.Max(4, Mathf.FloorToInt((_cellW - 32f) / 12f));
 				int num6 = 0;
@@ -4417,7 +4610,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 				}
 				int budget = Mathf.Max(2, num5 - num6 - 4);
 				string text3 = Clip(entry.Dir ?? "", budget);
-				string text4 = ((text3.Length > 0) ? (text3 + "  ·  " + text2) : text2);
+				string text4 = ((text3.Length > 0) ? (text3 + L("  ·  ") + text2) : text2);
 				if (component7.text != "<color=#FFFFFF00><size=1>\u180e</size></color>" + text4)
 				{
 					component7.text = "<color=#FFFFFF00><size=1>\u180e</size></color>" + text4;
@@ -4523,7 +4716,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 				{
 					// 兼容模式不拦截，就不该再标「本作无法读取」；KKS 环境下 KKS 卡本来就能读。
 					bool flag4 = flag3 && !_isKks && !CompatOn();
-					string text3 = "<color=#FFFFFF00><size=1>\u180e</size></color>" + (flag4 ? "KKS 场景卡 · 本作无法读取" : (flag3 ? "KKS 场景卡" : "KK 场景卡"));
+					string text3 = "<color=#FFFFFF00><size=1>\u180e</size></color>" + (flag4 ? L("KKS 场景卡 · 本作无法读取") : (flag3 ? L("KKS 场景卡") : L("KK 场景卡")));
 					if (_detailNote.text != text3)
 					{
 						_detailNote.text = text3;
@@ -4532,17 +4725,17 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			}
 		}
 		string text4 = entry.Author ?? "";
-		string text5 = ((entry.DurParsed == 0) ? "解析中…" : ((entry.Dur > 0f) ? FormatDur(entry.Dur) : "—"));
+		string text5 = ((entry.DurParsed == 0) ? L("解析中…") : ((entry.Dur > 0f) ? FormatDur(entry.Dur) : "—"));
 		string[] array = new string[8]
 		{
-			(text4.Length == 0) ? "未分类" : text4,
-			(entry.ObjCount > 0) ? (entry.ObjCount + " 个") : ((entry.VerParsed == 0) ? "解析中…" : "未知"),
+			(text4.Length == 0) ? L("未分类") : text4,
+			(entry.ObjCount > 0) ? (entry.ObjCount + L(" 个")) : ((entry.VerParsed == 0) ? L("解析中…") : L("未知")),
 			FormatSize(entry.Size),
 			text5,
-			(entry.CTime == DateTime.MinValue) ? "未知" : entry.CTime.ToString("yyyy-MM-dd HH:mm"),
-			(entry.MTime == DateTime.MinValue) ? "未知" : entry.MTime.ToString("yyyy-MM-dd HH:mm"),
-			string.IsNullOrEmpty(entry.Ver) ? "未知" : entry.Ver,
-			string.IsNullOrEmpty(entry.Ver) ? "未知" : (entry.Ver.StartsWith("1.1") ? "KKS 场景卡" : "KK 场景卡")
+			(entry.CTime == DateTime.MinValue) ? L("未知") : entry.CTime.ToString("yyyy-MM-dd HH:mm"),
+			(entry.MTime == DateTime.MinValue) ? L("未知") : entry.MTime.ToString("yyyy-MM-dd HH:mm"),
+			string.IsNullOrEmpty(entry.Ver) ? L("未知") : entry.Ver,
+			string.IsNullOrEmpty(entry.Ver) ? L("未知") : (entry.Ver.StartsWith("1.1") ? L("KKS 场景卡") : L("KK 场景卡"))
 		};
 		for (int i = 0; i < _detailVals.Count && i < array.Length; i++)
 		{
@@ -4562,7 +4755,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		}
 		if ((Object)(object)_detailSameDirText != (Object)null)
 		{
-			string text8 = "<color=#FFFFFF00><size=1>\u180e</size></color>同目录 " + DirCount(Path.GetDirectoryName(entry.Path)) + " 张";
+			string text8 = L("<color=#FFFFFF00><size=1>\u180e</size></color>同目录 ") + DirCount(Path.GetDirectoryName(entry.Path)) + L(" 张");
 			if (_detailSameDirText.text != text8)
 			{
 				_detailSameDirText.text = text8;
@@ -4593,7 +4786,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		if ((Object)(object)_detailFavText != (Object)null)
 		{
 			bool flag4 = _favs.Contains(entry.Path);
-			_detailFavText.text = "<color=#FFFFFF00><size=1>\u180e</size></color>" + (flag4 ? "★ 已收藏" : "★ 收藏");
+			_detailFavText.text = "<color=#FFFFFF00><size=1>\u180e</size></color>" + (flag4 ? L("★ 已收藏") : L("★ 收藏"));
 			((Graphic)_detailFavText).color = (Color)(flag4 ? ColGold : ColSub);
 		}
 	}
@@ -4644,6 +4837,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			}
 		}
 		_cells.Clear();
+		_cellFade.Clear();
 	}
 
 	private static Texture2D PlaceholderTex()
@@ -4656,7 +4850,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		Color val = default(Color);
 		val = UiTheme.ThumbBg;
 		Color val2 = default(Color);
-		val2 = new Color(0.10f, 0.14f, 0.18f, 1f);
+		val2 = UiTheme.Border;
 		Color[] array = (Color[])(object)new Color[4096];
 		for (int i = 0; i < 64; i++)
 		{
@@ -4887,6 +5081,73 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		return ((Component)val).GetComponent<Text>();
 	}
 
+	/// <summary>右上角按钮宽度固定，英文文案较长时自动缩小字号，防止文字溢出压到相邻按钮。</summary>
+	private static void FitButtonText(Button btn, float maxW, int baseSize, int minSize)
+	{
+		Text lbl = ButtonLabel(btn);
+		if ((Object)(object)lbl == (Object)null) return;
+		lbl.fontSize = baseSize;
+		float preferred = lbl.preferredWidth;
+		if (preferred > maxW && preferred > 0f)
+		{
+			lbl.fontSize = Mathf.Max(minSize, Mathf.FloorToInt(baseSize * maxW / preferred));
+		}
+	}
+
+	private void FitHeaderButtons()
+	{
+		FitButtonText(_langBtn, 66f, 11, 9);
+		FitButtonText(_compatBtn, 66f, 11, 9);
+		FitButtonText(_ovConfirmBtn, 66f, 11, 9);
+		FitButtonText(_themeBtn, 66f, 11, 9);
+		FitButtonText(_refreshBtn, 82f, 11, 9);
+	}
+
+	/// <summary>在胶囊开关左侧放一个状态小圆点，文字右移让出空间。</summary>
+	private Image EnsurePillDot(Button btn)
+	{
+		Transform t = ((Component)btn).transform;
+		Transform existing = t.Find("Dot");
+		Image img;
+		if ((Object)(object)existing != (Object)null)
+		{
+			img = ((Component)existing).GetComponent<Image>();
+		}
+		else
+		{
+			float w = ((Component)btn).GetComponent<RectTransform>().sizeDelta.x;
+			RectTransform dot = NewRound("Dot", t, 6f, 6f, 11f - w / 2f, 0f, ColDim, 3, false);
+			img = ((Component)dot).GetComponent<Image>();
+		}
+		Text lbl = ButtonLabel(btn);
+		if ((Object)(object)lbl != (Object)null)
+		{
+			RectTransform rt = ((Component)lbl).GetComponent<RectTransform>();
+			rt.sizeDelta = new Vector2(((Component)btn).GetComponent<RectTransform>().sizeDelta.x - 26f, rt.sizeDelta.y);
+			rt.anchoredPosition = new Vector2(7f, 0f);
+		}
+		return img;
+	}
+
+	/// <summary>顶部胶囊开关统一外观：开启用青绿强调底 + 深色字，关闭用深灰底 + 灰字，左侧圆点示状态。</summary>
+	private void PaintPill(Button btn, bool on, string text)
+	{
+		if ((Object)(object)btn == (Object)null) return;
+		Text lbl = ButtonLabel(btn);
+		if ((Object)(object)lbl != (Object)null)
+		{
+			lbl.fontSize = 11;
+			lbl.text = text;
+		}
+		Image dot = EnsurePillDot(btn);
+		if ((Object)(object)dot != (Object)null)
+		{
+			((Graphic)dot).color = (on ? new Color(0.04f, 0.13f, 0.13f, 1f) : ColDim);
+		}
+		PaintButton(btn, on ? ColAccent : ColField, on ? new Color(0.04f, 0.13f, 0.13f, 1f) : ColSub);
+		FitButtonText(btn, 66f, 11, 9);
+	}
+
 	private static void PaintButton(Button btn, Color bg, Color fg)
 	{
 		if ((Object)(object)btn == (Object)null)
@@ -4958,7 +5219,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 	{
 		RectTransform val3 = _panelInner;
 		float num = 490f;
-		Text val4 = NewLabel((Transform)(object)val3, "SD卡管理器 <size=13><color=#74869A>v1.3.1 · " + _runtimeTag + "</color></size>", 360f, 32f, PanelLeft + 22f + 180f, num - 26f, 21, ColText, (TextAnchor)3);
+		Text val4 = NewLabel((Transform)(object)val3, L("SD卡管理器 <size=13><color=#74869A>v") + Version + " · " + _runtimeTag + "</color></size>", 360f, 32f, PanelLeft + 22f + 180f, num - 26f, 21, ColText, (TextAnchor)3);
 		((Object)val4).name = "Title";
 		_pathLabel = NewLabel((Transform)(object)val3, "", PanelW - 242f, 18f, PanelLeft + 22f + (PanelW - 242f) / 2f, num - 52f, 12, ColDim, (TextAnchor)3);
 		((Object)_pathLabel).name = "PathLabel";
@@ -4971,14 +5232,17 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		{
 			closeLbl.fontSize = 20;
 		}
-		PaintButton(val5, ColField, ColSub);
-		Button refreshBtn = NewButton((Transform)(object)val3, "更新索引", 92f, 26f, 648f, num - 24f, new UnityAction(OnClickRefreshIndex));
+		PaintButton(val5, UiTheme.SurfaceAlt, ColText);
+		Button refreshBtn = NewButton((Transform)(object)val3, L("更新索引"), 92f, 26f, 648f, num - 24f, new UnityAction(OnClickRefreshIndex));
+		_refreshBtn = refreshBtn;
 		((Object)refreshBtn).name = "Btn_RefreshIndex";
 		Text refreshLbl = ButtonLabel(refreshBtn);
 		if ((Object)(object)refreshLbl != (Object)null)
 		{
 			refreshLbl.fontSize = 11;
 		}
+		PaintButton(refreshBtn, ColAccentSoft, ColAccent);
+		NewRect("HeaderSep", (Transform)(object)val3, 1f, 20f, 598f, num - 24f, ColLine, raycast: false);
 		_ovConfirmBtn = NewButton((Transform)(object)val3, "", 96f, 26f, 546f, num - 24f, (UnityAction)delegate
 		{
 			ToggleOverwriteConfirm(_ovConfirmBtn);
@@ -4986,6 +5250,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		((Object)_ovConfirmBtn).name = "Btn_OverwriteConfirmCfg";
 		PaintOverwriteConfirmToggle(_ovConfirmBtn, true);
 		Button themeBtn = NewButton((Transform)(object)val3, "", 96f, 26f, 448f, num - 24f, new UnityAction(OnClickTheme));
+		_themeBtn = themeBtn;
 		((Object)themeBtn).name = "Btn_Theme";
 		PaintThemeToggle(themeBtn);
 		Button compatBtn = NewButton((Transform)(object)val3, "", 96f, 26f, 350f, num - 24f, (UnityAction)delegate
@@ -4995,6 +5260,9 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		_compatBtn = compatBtn;
 		((Object)_compatBtn).name = "Btn_CompatMode";
 		PaintCompatToggle(_compatBtn);
+		_langBtn = NewButton((Transform)(object)val3, "", 96f, 26f, 250f, num - 24f, new UnityAction(OnClickLang));
+		((Object)_langBtn).name = "Btn_Language";
+		PaintLangToggle(_langBtn);
 		NewRect("Sep1", (Transform)(object)val3, PanelW - 56f, 1f, 0f, 422f, ColLine, raycast: false);
 	}
 
@@ -5005,10 +5273,10 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		float num2 = num - 146f;
 		NewCard("FilterBar", (Transform)(object)val3, GridRight - GridLeft, 96f, (GridLeft + GridRight) / 2f, 370f, ColSurface, RCard, false);
 		float y = (_chipY = num - 96f);
-		_countLabel = NewLabel((Transform)(object)val3, "", 88f, 20f, 690f, num2, 12, ColSub, (TextAnchor)5);
-		((Object)_countLabel).name = "CountLabel";
+		// 左侧：搜索栏（BuildSearchBox 构建）+ 缩略图列数；右侧：排序 + 升降序 + 批量按钮。
+		// 卡片计数移到下方信息栏右侧（见 UiStageGrid）。
 		_sliderW = 112f;
-		float trackLeft = 339f;
+		float trackLeft = -74f;
 		_sliderTrack = NewRound("SizeTrack", (Transform)(object)val3, _sliderW, 6f, trackLeft + _sliderW / 2f, num2, ColLine, 2, true);
 		_sliderFill = NewRound("SizeFill", (Transform)(object)_sliderTrack, SliderFillW(_colCount), 6f, 0f, 0f, ColAccent, 2, false);
 		_sliderFill.anchorMin = new Vector2(0f, 0.5f);
@@ -5021,14 +5289,17 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		sliderDrag.Track = _sliderTrack;
 		sliderDrag.Width = _sliderW;
 		sliderDrag.Radius = 8f;
-		NewLabel((Transform)(object)val3, "缩略图", 44f, 20f, 311f, num2, 11, ColDim, (TextAnchor)4);
-		Button val6 = NewButton((Transform)(object)val3, "↓", 38f, 32f, -366f, num2, new UnityAction(OnToggleOrder));
+		NewLabel((Transform)(object)val3, L("缩略图"), 52f, 20f, -104f, num2, 11, ColDim, (TextAnchor)4);
+		_colCountLabel = NewLabel((Transform)(object)val3, "", 44f, 20f, 72f, num2, 11, ColDim, (TextAnchor)3);
+		((Object)_colCountLabel).name = "ColCountLabel";
+		_colCountLabel.text = _colCount + L(" 列");
+		Button val6 = NewButton((Transform)(object)val3, "↓", 38f, 32f, 447f, num2, new UnityAction(OnToggleOrder));
 		((Object)val6).name = "Btn_Order";
 		_orderBtnText = ((Component)((Component)val6).transform.Find("Label")).GetComponent<Text>();
-		_sortBtn = NewButton((Transform)(object)val3, "创建日期 ↓", 112f, 32f, -449f, num2, new UnityAction(OnSortClicked));
+		_sortBtn = NewButton((Transform)(object)val3, L("创建日期 ↓"), 112f, 32f, 370f, num2, new UnityAction(OnSortClicked));
 		((Object)_sortBtn).name = "Btn_Sort";
 		_sortBtnText = ((Component)((Component)_sortBtn).transform.Find("Label")).GetComponent<Text>();
-		_sortCx = -449f;
+		_sortCx = 370f;
 		_sortY = num2;
 		float num4 = GridLeft + 14f;
 		float[] array = new float[7] { 99f, 138f, 99f, 210f, 210f, 210f, 210f };
@@ -5090,13 +5361,15 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		scrollTrackDrag.OnScrollTo = OnScrollBar;
 		BuildSidePanel((Transform)(object)val3);
 		NewCard("InfoBar", (Transform)(object)val3, GridRight - GridLeft, 64f, (GridLeft + GridRight) / 2f, -432f, ColSurface, RCard, false);
-		_selLabel = NewLabel((Transform)(object)val3, "未选择", 1200f, 22f, (GridLeft + GridRight) / 2f, -432f, 13, ColSub, (TextAnchor)3);
+		_selLabel = NewLabel((Transform)(object)val3, L("未选择"), 900f, 22f, GridLeft + 14f + 450f, -432f, 13, ColSub, (TextAnchor)3);
 		((Object)_selLabel).name = "SelLabel";
+		_countLabel = NewLabel((Transform)(object)val3, "", 140f, 22f, GridRight - 90f, -432f, 13, ColSub, (TextAnchor)5);
+		((Object)_countLabel).name = "CountLabel";
 		_batchGo.Clear();
-		float x = -339f;
-		AddBatchButton((Transform)(object)val3, "全选", 62f, ref x, num2, new UnityAction(SelectAllInView));
-		AddBatchButton((Transform)(object)val3, "本页全选", 84f, ref x, num2, new UnityAction(SelectAllVisible));
-		AddBatchButton((Transform)(object)val3, "取消", 62f, ref x, num2, new UnityAction(OnClearMulti));
+		float x = 490f;
+		AddBatchButton((Transform)(object)val3, L("全选"), 62f, ref x, num2, new UnityAction(SelectAllInView));
+		AddBatchButton((Transform)(object)val3, L("本页全选"), 84f, ref x, num2, new UnityAction(SelectAllVisible));
+		AddBatchButton((Transform)(object)val3, L("取消"), 62f, ref x, num2, new UnityAction(OnClearMulti));
 		RectTransform val10 = NewRect("Pager", (Transform)(object)val3, 36f, _viewH, PagerX, y2, new Color(0f, 0f, 0f, 0f), raycast: false);
 		_pageGo = ((Component)val10).gameObject;
 		_pagePrev = NewButton((Transform)(object)val10, "∧\n∧", 26f, 26f, 0f, 0f, new UnityAction(OnPageFirst));
@@ -5142,36 +5415,34 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		BuildSearchBox((Transform)(object)val3);
 		UpdateToggleVisuals();
 		UpdateSortButtonVisuals();
+		FitHeaderButtons();
 		_rootGo.SetActive(false);
 	}
 
 	private void BuildSearchBox(Transform panel)
 	{
-		float num = 92f;
-		float num2 = 32f;
-		float x = 592f;
 		float y = 344f;
-		RectTransform val = (_searchBox = NewRound("SearchBox", panel, num, num2, x, y, ColBorder, RItem, true));
+		// 独立搜索胶囊：描边容器（聚焦高亮）+ 内层填充 + 青绿「搜索」标识 + 范围下拉 + 宽输入区 + 清空按钮
+		RectTransform val = (_searchBox = NewRound("SearchBox", panel, 360f, 34f, -321f, y, ColBorder, RChip, true));
 		_searchGo = ((Component)val).gameObject;
-		RectTransform val2 = NewRound("SearchFill", (Transform)(object)val, num - 2f, num2 - 2f, 0f, 0f, UiTheme.Field, RItem - 1, false);
+		RectTransform val2 = NewRound("SearchFill", (Transform)(object)val, 358f, 32f, 0f, 0f, UiTheme.Field, Mathf.Max(2, RChip - 1), false);
 		((Transform)val2).SetAsFirstSibling();
-		NewLabel(panel, "搜索", 28f, 24f, 475f, y, 12, ColDim, (TextAnchor)5);
-		_searchModeBtn = NewButton(panel, "名字  ▼", 50f, 24f, 518f, y, new UnityAction(OnSearchModeClicked));
+		NewLabel((Transform)(object)val, L("搜索"), 40f, 26f, -157f, 0f, 12, ColAccent, (TextAnchor)4);
+		_searchModeBtn = NewButton((Transform)(object)val, L("名字  ▼"), 68f, 26f, -100f, 0f, new UnityAction(OnSearchModeClicked));
 		((Object)_searchModeBtn).name = "Btn_SearchMode";
 		Text modeLbl = ButtonLabel(_searchModeBtn);
 		if ((Object)(object)modeLbl != (Object)null)
 		{
 			modeLbl.fontSize = 11;
 		}
-		float num3 = num - 24f;
-		RectTransform val3 = NewRect("FieldArea", (Transform)(object)val, num - 2f, num2 - 2f, 0f, 0f, new Color(0f, 0f, 0f, 0f), raycast: true);
+		RectTransform val3 = NewRect("FieldArea", (Transform)(object)val, 220f, 26f, 45f, 0f, new Color(0f, 0f, 0f, 0f), raycast: true);
 		((Component)val3).gameObject.AddComponent<RectMask2D>();
-		Text val4 = NewLabel((Transform)(object)val3, "", num3, 22f, 0f, 0f, 12, ColText, (TextAnchor)3);
+		Text val4 = NewLabel((Transform)(object)val3, "", 208f, 22f, 0f, 0f, 12, ColText, (TextAnchor)3);
 		((Object)val4).name = "FieldText";
 		val4.supportRichText = true;
 		val4.horizontalOverflow = (HorizontalWrapMode)1;
 		val4.verticalOverflow = (VerticalWrapMode)0;
-		_searchPlaceholder = NewLabel((Transform)(object)val3, "卡名", num3, 22f, 0f, 0f, 12, ColDim, (TextAnchor)3);
+		_searchPlaceholder = NewLabel((Transform)(object)val3, L("输入卡名…"), 208f, 22f, 0f, 0f, 12, ColDim, (TextAnchor)3);
 		((Object)_searchPlaceholder).name = "Placeholder";
 		_searchField = ((Component)val3).gameObject.AddComponent<InputField>();
 		_searchField.textComponent = val4;
@@ -5182,7 +5453,27 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		_searchField.text = _searchText;
 		((UnityEvent<string>)(object)_searchField.onValueChanged).AddListener((UnityAction<string>)OnSearchChanged);
 		((UnityEvent<string>)(object)_searchField.onEndEdit).AddListener((UnityAction<string>)OnSearchEndEdit);
+		Button clearBtn = NewButton((Transform)(object)val, "×", 20f, 26f, 167f, 0f, (UnityAction)delegate
+		{
+			if ((Object)(object)_searchField != (Object)null)
+			{
+				_searchField.text = "";
+				_searchField.ActivateInputField();
+			}
+			OnSearchChanged("");
+		});
+		((Object)clearBtn).name = "Btn_SearchClear";
+		PaintButton(clearBtn, new Color(0f, 0f, 0f, 0f), ColDim);
+		_searchClearGo = ((Component)clearBtn).gameObject;
 		UpdateSearchModeUi();
+	}
+
+	private void UpdateSearchClear()
+	{
+		if ((Object)(object)_searchClearGo != (Object)null)
+		{
+			_searchClearGo.SetActive(!string.IsNullOrEmpty(_searchText));
+		}
 	}
 
 	private void OnSearchModeClicked()
@@ -5193,7 +5484,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		}
 		else
 		{
-			ShowDrop(8, 518f, 331f);
+			ShowDrop(8, -421f, 331f);
 		}
 	}
 
@@ -5204,26 +5495,24 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			Text text = ButtonLabel(_searchModeBtn);
 			if ((Object)(object)text != (Object)null)
 			{
-				text.text = (_searchByAuthor ? "作者  ▼" : "名字  ▼");
+				text.text = (_searchByAuthor ? L("作者  ▼") : L("名字  ▼"));
 			}
 			PaintButton(_searchModeBtn, _searchByAuthor ? ColAccent : ColField, _searchByAuthor ? Color.white : ColSub);
 		}
 		if ((Object)(object)_searchPlaceholder != (Object)null)
 		{
-			_searchPlaceholder.text = (_searchByAuthor ? "作者名" : "名字");
+			_searchPlaceholder.text = (_searchByAuthor ? L("输入作者名…") : L("输入卡名…"));
 		}
 	}
 
 	private void OnSearchChanged(string v)
 	{
 		string text = v ?? "";
+		UpdateSearchClear();
 		if (!(text == _searchText))
 		{
 			_searchText = text;
-			// 逐字输入时不做淡入，避免边打字边闪。
-			_noGridFade = true;
 			RefreshView(keepPos: true);
-			_noGridFade = false;
 		}
 	}
 
@@ -5255,7 +5544,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 	private void BuildSidePanel(Transform panel)
 	{
 		RectTransform parent = NewCard("Side", panel, SideW, SideH, SideCx, -25f, ColSideBg, RCard, true);
-		_sideHead = NewLabel((Transform)(object)parent, "作者", 184f, 20f, 0f, 409f, 12, ColDim, (TextAnchor)3);
+		_sideHead = NewLabel((Transform)(object)parent, L("作者"), 184f, 20f, 0f, 409f, 12, ColDim, (TextAnchor)3);
 		((Object)_sideHead).name = "SideHead";
 		NewRect("SideSep", (Transform)(object)parent, 184f, 1f, 0f, 395f, ColLine, raycast: false);
 		_sideViewH = 805f;
@@ -5278,7 +5567,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		RectTransform card = NewCard("Detail", panel, 300f, num, 662f, y, ColDetailBg, RCard, true);
 		RectTransform val = NewRect("DBody", (Transform)(object)card, 294f, num - 2f, 0f, 0f, new Color(0f, 0f, 0f, 0f), raycast: false);
 		_detailGo = ((Component)val).gameObject;
-		_detailEmpty = NewLabel((Transform)(object)card, "未选择卡片", 200f, 26f, 0f, 0f, 13, ColDim, (TextAnchor)4);
+		_detailEmpty = NewLabel((Transform)(object)card, L("未选择卡片"), 200f, 26f, 0f, 0f, 13, ColDim, (TextAnchor)4);
 		float num2 = 14f;
 		float num3 = 296f - num2 * 2f;
 		float num4 = Mathf.Floor(num3 * 9f / 16f);
@@ -5297,7 +5586,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		_detailBadgeText = val3;
 		_detailNote = NewLabel((Transform)(object)val, "", num3 - 60f, 20f, (0f - num3) / 2f + 58f + (num3 - 60f) / 2f, num5 - 10f, 11, ColDim, (TextAnchor)3);
 		num5 -= 34f;
-		string[] array = new string[8] { "作者", "对象", "大小", "时长", "创建", "修改", "版本", "类型" };
+		string[] array = new string[8] { L("作者"), L("对象"), L("大小"), L("时长"), L("创建"), L("修改"), L("版本"), L("类型") };
 		for (int i = 0; i < array.Length; i++)
 		{
 			float y2 = num5 - 11f;
@@ -5315,17 +5604,17 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		_detailPath.horizontalOverflow = (HorizontalWrapMode)0;
 		_detailPath.verticalOverflow = (VerticalWrapMode)0;
 		num5 -= 42f;
-		Button val4 = NewButton((Transform)(object)val, "同目录 0 张", num3, 30f, 0f, num5 - 15f, new UnityAction(OnClickSameDir));
+		Button val4 = NewButton((Transform)(object)val, L("同目录 0 张"), num3, 30f, 0f, num5 - 15f, new UnityAction(OnClickSameDir));
 		((Object)val4).name = "Btn_SameDir";
 		_detailSameDirText = ((Component)((Component)val4).transform.Find("Label")).GetComponent<Text>();
 		num5 -= 40f;
-		Button val5 = NewButton((Transform)(object)val, "读取此卡", num3, 40f, 0f, num5 - 20f, new UnityAction(OnClickLoad));
+		Button val5 = NewButton((Transform)(object)val, L("读取此卡"), num3, 40f, 0f, num5 - 20f, new UnityAction(OnClickLoad));
 		PaintButton(val5, ColAccent, Color.white);
 		num5 -= 50f;
 		float num6 = (num3 - 8f) / 2f;
-		Button impBtn2 = NewButton((Transform)(object)val, "导入", num6, 34f, (0f - num3) / 2f + num6 / 2f, num5 - 17f, new UnityAction(OnClickImport));
+		Button impBtn2 = NewButton((Transform)(object)val, L("导入"), num6, 34f, (0f - num3) / 2f + num6 / 2f, num5 - 17f, new UnityAction(OnClickImport));
 		PaintButton(impBtn2, ColField, ColSub);
-		Button val6 = NewButton((Transform)(object)val, "★ 收藏", num6, 34f, num3 / 2f - num6 / 2f, num5 - 17f, new UnityAction(OnToggleFav));
+		Button val6 = NewButton((Transform)(object)val, L("★ 收藏"), num6, 34f, num3 / 2f - num6 / 2f, num5 - 17f, new UnityAction(OnToggleFav));
 		PaintButton(val6, ColField, ColGold);
 		_detailFavText = ((Component)((Component)val6).transform.Find("Label")).GetComponent<Text>();
 		_detailGo.SetActive(false);
@@ -5337,9 +5626,9 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		{
 			int num = (int)(s / 60f);
 			float num2 = s - (float)num * 60f;
-			return num + " 分 " + num2.ToString("0.0", CultureInfo.InvariantCulture) + " 秒";
+			return num + L(" 分 ") + num2.ToString("0.0", CultureInfo.InvariantCulture) + L(" 秒");
 		}
-		return s.ToString("0.0", CultureInfo.InvariantCulture) + " 秒";
+		return s.ToString("0.0", CultureInfo.InvariantCulture) + L(" 秒");
 	}
 
 	private int DirCount(string dir)
@@ -5388,6 +5677,10 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		{
 			_sliderFill.sizeDelta = new Vector2(SliderFillW(num), 6f);
 		}
+		if ((Object)(object)_colCountLabel != (Object)null)
+		{
+			_colCountLabel.text = num + L(" 列");
+		}
 		if (num != _colCount)
 		{
 			_colCount = num;
@@ -5403,13 +5696,13 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 	{
 		return i switch
 		{
-			1 => "★ 收藏", 
-			2 => "最近", 
-			3 => "版本：" + VerNames[Mathf.Clamp(_verMode, 0, VerNames.Length - 1)], 
-			4 => "大小：" + SizeNames[Mathf.Clamp(_sizeMode, 0, SizeNames.Length - 1)], 
-			5 => "时长：" + ((_durMode == 6) ? DurRangeText() : DurNames[Mathf.Clamp(_durMode, 0, DurNames.Length - 1)]), 
-			6 => "分类：" + (string.IsNullOrEmpty(_collFilter) ? "全部" : _collFilter), 
-			_ => ((_verMode == 1) ? "全部 KKS" : ((_verMode == 2) ? "全部 KK" : "全部")), 
+			1 => L("★ 收藏"), 
+			2 => L("最近"), 
+			3 => L("版本：") + VerNames[Mathf.Clamp(_verMode, 0, VerNames.Length - 1)], 
+			4 => L("大小：") + SizeNames[Mathf.Clamp(_sizeMode, 0, SizeNames.Length - 1)], 
+			5 => L("时长：") + ((_durMode == 6) ? DurRangeText() : DurNames[Mathf.Clamp(_durMode, 0, DurNames.Length - 1)]), 
+			6 => L("分类：") + (string.IsNullOrEmpty(_collFilter) ? L("全部") : _collFilter), 
+			_ => ((_verMode == 1) ? L("全部 KKS") : ((_verMode == 2) ? L("全部 KK") : L("全部"))), 
 		};
 	}
 
@@ -5443,18 +5736,18 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		switch (owner)
 		{
 		case 6:
-			return new string[6] { "修改时间", "创建日期", "名称", "大小", "版本", "时长" };
+			return new string[6] { L("修改时间"), L("创建日期"), L("名称"), L("大小"), L("版本"), L("时长") };
 		case 3:
-			return new string[3] { "全部版本", "KKS（1.1.x）", "KK（1.0.x）" };
+			return new string[3] { L("全部版本"), L("KKS（1.1.x）"), L("KK（1.0.x）") };
 		case 4:
-			return new string[5] { "全部大小", "小    < 5 MB", "中    5–20 MB", "大    20–50 MB", "特大  > 50 MB" };
+			return new string[5] { L("全部大小"), L("小    < 5 MB"), L("中    5–20 MB"), L("大    20–50 MB"), L("特大  > 50 MB") };
 		case 5:
-			return new string[7] { "全部时长", "极短  < 10 秒", "短    10–15 秒", "中    15–30 秒", "长    30–60 秒", "超长  > 60 秒", "自定义…（秒）" };
+			return new string[7] { L("全部时长"), L("极短  < 10 秒"), L("短    10–15 秒"), L("中    15–30 秒"), L("长    30–60 秒"), L("超长  > 60 秒"), L("自定义…（秒）") };
 		case 7:
 		{
 			List<string> list = new List<string>();
-			list.Add("全部卡片");
-			list.Add("＋ 新建分类…");
+			list.Add(L("全部卡片"));
+			list.Add(L("＋ 新建分类…"));
 			for (int i = 0; i < _colls.Count; i++)
 			{
 				list.Add(_colls[i].Name + "    (" + _colls[i].Paths.Count + ")");
@@ -5462,7 +5755,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			return list.ToArray();
 		}
 		case 8:
-			return new string[2] { "名字", "作者" };
+			return new string[2] { L("名字"), L("作者") };
 		default:
 			return null;
 		}
@@ -5619,7 +5912,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 				_collFilter = null;
 				break;
 			case 1:
-				ShowInput("新建分类", "", delegate(string v)
+				ShowInput(L("新建分类"), "", delegate(string v)
 				{
 					AddCollection(v);
 				});
@@ -5641,7 +5934,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		case 5:
 			if (idx == 6)
 			{
-				ShowInput("自定义时长（秒）", (_durMode == 6) ? DurRangeInit() : "", ApplyCustomDur, "例：15-45  20-  -40");
+				ShowInput(L("自定义时长（秒）"), (_durMode == 6) ? DurRangeInit() : "", ApplyCustomDur, L("例：15-45  20-  -40"));
 				return;
 			}
 			break;
@@ -5676,8 +5969,8 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			.Replace("~", "-")
 			.Replace("—", "-")
 			.Replace("－", "-")
-			.Replace("到", "-")
-			.Replace("秒", "");
+			.Replace(L("到"), "-")
+			.Replace(L("秒"), "");
 		if (text.Length == 0)
 		{
 			return false;
@@ -5759,7 +6052,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		{
 			return "< " + DurShort(_durMax);
 		}
-		return "自定义";
+		return L("自定义");
 	}
 
 	private string DurRangeInit()
@@ -5924,7 +6217,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 	{
 		if (!((Object)(object)_sortBtnText == (Object)null))
 		{
-			string[] array = new string[6] { "修改时间", "创建日期", "名称", "大小", "版本", "时长" };
+			string[] array = new string[6] { L("修改时间"), L("创建日期"), L("名称"), L("大小"), L("版本"), L("时长") };
 			string text = "<color=#FFFFFF00><size=1>\u180e</size></color>" + array[Mathf.Clamp(_sortMode, 0, 5)] + "  ▼";
 			if (_sortBtnText.text != text)
 			{
@@ -6060,23 +6353,11 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			_sideDirty = true;
 			return;
 		}
-		for (int i = 0; i < _sideRows.Count; i++)
-		{
-			if ((Object)(object)_sideRows[i] != (Object)null)
-			{
-				Object.Destroy((Object)(object)((Component)_sideRows[i]).gameObject);
-			}
-		}
-		_sideRows.Clear();
-		_sideRowTexts.Clear();
-		_sideRowCounts.Clear();
-		_sideSelBgs.Clear();
-		_sideKeys.Clear();
 		List<SideRow> list = new List<SideRow>();
 		Dictionary<string, TreeNode> trees = BuildAuthorTrees();
 		string root = SceneRoot();
 		SideRow sideRow = new SideRow();
-		sideRow.Label = "全部作者";
+		sideRow.Label = L("全部作者");
 		sideRow.Count = AllCount();
 		sideRow.Key = "A:";
 		sideRow.OnClick = (UnityAction)delegate
@@ -6095,7 +6376,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 				treeNode.Path = "";
 			}
 			SideRow sideRow2 = new SideRow();
-			sideRow2.Label = ((key.Length == 0) ? "未分类" : key);
+			sideRow2.Label = ((key.Length == 0) ? L("未分类") : key);
 			sideRow2.Count = list2[j].Value;
 			sideRow2.Depth = 0;
 			sideRow2.HasChildren = treeNode.Children.Count > 0;
@@ -6123,7 +6404,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			if (treeNode.Direct > 0)
 			{
 				SideRow sideRow3 = new SideRow();
-				sideRow3.Label = "（根目录）";
+				sideRow3.Label = L("（根目录）");
 				sideRow3.Count = treeNode.Direct;
 				sideRow3.Depth = 1;
 				sideRow3.Key = NodeKey(key, "");
@@ -6139,126 +6420,152 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		}
 		if ((Object)(object)_sideHead != (Object)null)
 		{
-			_sideHead.text = "<color=#FFFFFF00><size=1>\u180e</size></color>作者 / 目录";
+			_sideHead.text = L("<color=#FFFFFF00><size=1>\u180e</size></color>作者 / 目录");
 		}
-		float num = 192f;
-		float num2 = 26f;
-		float num3 = (_sideContentH = (float)list.Count * num2 + 8f);
-		_sideContent.sizeDelta = new Vector2(num, num3);
-		_sideQueue.Clear();
-		_sideQueue.AddRange(list);
-		_sideQueueIdx = 0;
-		PumpSideRows();
+		ApplySideRows(list);
 	}
 
-	/// <summary>逐帧补齐侧栏行，避免一次性创建上百个 GameObject 卡在主线程。</summary>
-	private void PumpSideRows()
+	/// <summary>原地复用侧栏行：切换作者/目录时只更新文字与高亮，不销毁重建整棵列表，避免闪烁。</summary>
+	private void ApplySideRows(List<SideRow> list)
 	{
-		if (_sideQueueIdx >= _sideQueue.Count)
+		_sideContentH = (float)list.Count * 26f + 8f;
+		_sideContent.sizeDelta = new Vector2(192f, _sideContentH);
+		for (int i = 0; i < list.Count; i++)
 		{
-			return;
-		}
-		float startMs = Time.realtimeSinceStartup * 1000f;
-		int built = 0;
-		while (_sideQueueIdx < _sideQueue.Count)
-		{
-			BuildSideRow(_sideQueue[_sideQueueIdx], _sideQueueIdx);
-			_sideQueueIdx++;
-			built++;
-			if (built >= 4 && Time.realtimeSinceStartup * 1000f - startMs >= 2f)
+			if (i >= _sideRows.Count || (Object)(object)_sideRows[i] == (Object)null)
 			{
-				break;
+				CreateSideRow(i);
 			}
+			UpdateSideRow(i, list[i]);
 		}
-		if (_sideQueueIdx < _sideQueue.Count)
+		for (int i = _sideRows.Count - 1; i >= list.Count; i--)
 		{
-			return;
+			if ((Object)(object)_sideRows[i] != (Object)null)
+			{
+				Object.Destroy((Object)(object)((Component)_sideRows[i]).gameObject);
+			}
+			_sideRows.RemoveAt(i);
+			if (i < _sideRowTexts.Count) { _sideRowTexts.RemoveAt(i); }
+			if (i < _sideRowCounts.Count) { _sideRowCounts.RemoveAt(i); }
+			if (i < _sideSelBgs.Count) { _sideSelBgs.RemoveAt(i); }
+			if (i < _sideKeys.Count) { _sideKeys.RemoveAt(i); }
+			if (i < _sideRowDefs.Count) { _sideRowDefs.RemoveAt(i); }
 		}
-		_sideQueue.Clear();
 		float maxY = Mathf.Max(0f, _sideContentH - _sideViewH);
-		if (_sideScrollY > maxY)
-		{
-			_sideScrollY = maxY;
-		}
-		if (_sideScrollY < 0f)
-		{
-			_sideScrollY = 0f;
-		}
-		if ((Object)(object)_sideContent != (Object)null)
-		{
-			_sideContent.anchoredPosition = new Vector2(0f, _sideScrollY);
-		}
+		_sideScrollY = Mathf.Clamp(_sideScrollY, 0f, maxY);
+		_sideContent.anchoredPosition = new Vector2(0f, _sideScrollY);
 		UpdateSideSelection();
 	}
 
-	private void BuildSideRow(SideRow sideRow4, int l)
+	private void CreateSideRow(int idx)
 	{
-		float num = 192f;
-		float num2 = 26f;
-		float num4 = -4f - (float)l * num2;
-		Button val = NewButton((Transform)(object)_sideContent, "", num - 6f, num2 - 2f, 0f, 0f, null);
-		RectTransform component = ((Component)val).GetComponent<RectTransform>();
-		component.anchorMin = new Vector2(0.5f, 1f);
-		component.anchorMax = new Vector2(0.5f, 1f);
-		component.pivot = new Vector2(0.5f, 1f);
-		component.anchoredPosition = new Vector2(0f, num4);
-		SideRow rowRef = sideRow4;
+		Button val = NewButton((Transform)(object)_sideContent, "", 186f, 24f, 0f, 0f, null);
+		RectTransform btnRt = ((Component)val).GetComponent<RectTransform>();
+		btnRt.anchorMin = new Vector2(0.5f, 1f);
+		btnRt.anchorMax = new Vector2(0.5f, 1f);
+		btnRt.pivot = new Vector2(0.5f, 1f);
+		int slot = idx;
 		((UnityEvent)val.onClick).AddListener((UnityAction)delegate
 		{
-			OnSideRowClick(rowRef);
+			if (slot >= 0 && slot < _sideRowDefs.Count)
+			{
+				OnSideRowClick(_sideRowDefs[slot]);
+			}
 		});
-		Image component2 = ((Component)val).GetComponent<Image>();
-		if ((Object)(object)component2 != (Object)null)
+		Image btnImg = ((Component)val).GetComponent<Image>();
+		if ((Object)(object)btnImg != (Object)null)
 		{
-			((Graphic)component2).color = new Color(0f, 0f, 0f, 0f);
+			((Graphic)btnImg).color = new Color(0f, 0f, 0f, 0f);
 		}
-		int num5 = Mathf.Min(sideRow4.Depth, 5);
-		float num6 = num - 6f;
-		float num7 = num6 / 2f;
-		float indent = 11f;
-		float slotLeft = (0f - num7) + 3f + (float)num5 * indent;
-		bool hasToggle = sideRow4.OnToggle != null;
-		float textLeft = slotLeft + (hasToggle ? 12f : 2f);
-		float selLeft = slotLeft - 2f;
-		float selRight = num7 - 4f;
-		RectTransform selBg = NewRound("Sel", ((Component)val).transform, Mathf.Max(20f, selRight - selLeft), 20f, (selLeft + selRight) / 2f, 0f, ColSideSel, RSel, false);
+		RectTransform selBg = NewRound("Sel", ((Component)val).transform, 20f, 20f, 0f, 0f, ColSideSel, RSel, false);
 		Image selImg = ((Component)selBg).GetComponent<Image>();
 		if ((Object)(object)selImg != (Object)null)
 		{
 			((Graphic)selImg).color = new Color(0f, 0f, 0f, 0f);
 		}
-		if (hasToggle)
+		Text arrow = NewLabel(((Component)val).transform, "►", 12f, 16f, 0f, 0f, 9, ColDim, (TextAnchor)4);
+		((Object)arrow).name = "Arrow";
+		Text label = ((Component)((Component)val).transform.Find("Label")).GetComponent<Text>();
+		Text count = NewLabel(((Component)val).transform, "", 46f, 24f, 0f, 0f, 11, ColDim, (TextAnchor)5);
+		((Object)count).name = "Count";
+		while (_sideRows.Count <= idx)
 		{
-			Text val2 = NewLabel(((Component)val).transform, sideRow4.Expanded ? "▼" : "►", 12f, 16f, slotLeft + 6f, 0f, 9, ColDim, (TextAnchor)4);
-			((Object)val2).name = "Arrow";
+			_sideRows.Add(null);
+			_sideRowTexts.Add(null);
+			_sideRowCounts.Add(null);
+			_sideSelBgs.Add(null);
 		}
-		Text component3 = ((Component)((Component)val).transform.Find("Label")).GetComponent<Text>();
-		if ((Object)(object)component3 != (Object)null)
+		_sideRows[idx] = val;
+		_sideRowTexts[idx] = label;
+		_sideRowCounts[idx] = count;
+		_sideSelBgs[idx] = selImg;
+	}
+
+	private void UpdateSideRow(int idx, SideRow row)
+	{
+		while (_sideRowDefs.Count <= idx) { _sideRowDefs.Add(null); }
+		while (_sideKeys.Count <= idx) { _sideKeys.Add(null); }
+		_sideRowDefs[idx] = row;
+		_sideKeys[idx] = row.Key;
+		Button val = _sideRows[idx];
+		if ((Object)(object)val == (Object)null)
 		{
-			float textRight = num7 - ((sideRow4.Count >= 0) ? 50f : 8f);
-			float num9 = Mathf.Max(12f, textRight - textLeft);
-			int budget = Mathf.Max(3, Mathf.FloorToInt(num9 / 6f));
-			component3.text = "<color=#FFFFFF00><size=1>\u180e</size></color>" + Clip(sideRow4.Label, budget);
-			component3.alignment = (TextAnchor)3;
-			component3.fontSize = 12;
-			((Graphic)component3).color = ColSideRow;
-			RectTransform component4 = ((Component)component3).GetComponent<RectTransform>();
-			component4.sizeDelta = new Vector2(num9, 22f);
-			component4.anchoredPosition = new Vector2(textLeft + num9 / 2f, 0f);
-			((Component)component3).transform.SetAsLastSibling();
+			return;
 		}
-		Text val3 = null;
-		if (sideRow4.Count >= 0)
+		((Component)val).GetComponent<RectTransform>().anchoredPosition = new Vector2(0f, -4f - (float)idx * 26f);
+		float halfW = (192f - 6f) / 2f;
+		float slotLeft = (0f - halfW) + 3f + (float)Mathf.Min(row.Depth, 5) * 11f;
+		bool hasToggle = row.OnToggle != null;
+		float textLeft = slotLeft + (hasToggle ? 12f : 2f);
+		float selLeft = slotLeft - 2f;
+		float selRight = halfW - 4f;
+		Image selImg = _sideSelBgs[idx];
+		if ((Object)(object)selImg != (Object)null)
 		{
-			val3 = NewLabel(((Component)val).transform, sideRow4.Count.ToString(), 46f, num2 - 2f, 0f, 0f, 11, ColDim, (TextAnchor)5);
-			RectTransform component5 = ((Component)val3).GetComponent<RectTransform>();
-			component5.anchoredPosition = new Vector2(num6 / 2f - 27f, 0f);
+			RectTransform selRt = ((Graphic)selImg).rectTransform;
+			selRt.sizeDelta = new Vector2(Mathf.Max(20f, selRight - selLeft), 20f);
+			selRt.anchoredPosition = new Vector2((selLeft + selRight) / 2f, 0f);
 		}
-		_sideRows.Add(val);
-		_sideRowTexts.Add(component3);
-		_sideRowCounts.Add(val3);
-		_sideSelBgs.Add(selImg);
-		_sideKeys.Add(sideRow4.Key);
+		Transform arrowTr = ((Component)val).transform.Find("Arrow");
+		if ((Object)(object)arrowTr != (Object)null)
+		{
+			((GameObject)arrowTr.gameObject).SetActive(hasToggle);
+			if (hasToggle)
+			{
+				Text arrow = arrowTr.GetComponent<Text>();
+				if ((Object)(object)arrow != (Object)null)
+				{
+					arrow.text = row.Expanded ? "▼" : "►";
+				}
+				arrowTr.GetComponent<RectTransform>().anchoredPosition = new Vector2(slotLeft + 6f, 0f);
+			}
+		}
+		Text label = _sideRowTexts[idx];
+		if ((Object)(object)label != (Object)null)
+		{
+			float textRight = halfW - ((row.Count >= 0) ? 50f : 8f);
+			float textW = Mathf.Max(12f, textRight - textLeft);
+			int budget = Mathf.Max(3, Mathf.FloorToInt(textW / 6f));
+			label.text = "<color=#FFFFFF00><size=1>\u180e</size></color>" + Clip(row.Label, budget);
+			label.alignment = (TextAnchor)3;
+			label.fontSize = 12;
+			((Graphic)label).color = ColSideRow;
+			RectTransform labelRt = ((Graphic)label).rectTransform;
+			labelRt.sizeDelta = new Vector2(textW, 22f);
+			labelRt.anchoredPosition = new Vector2(textLeft + textW / 2f, 0f);
+			((Component)label).transform.SetAsLastSibling();
+		}
+		Text count = _sideRowCounts[idx];
+		if ((Object)(object)count != (Object)null)
+		{
+			((GameObject)count.gameObject).SetActive(row.Count >= 0);
+			if (row.Count >= 0)
+			{
+				count.text = row.Count.ToString();
+				((Graphic)count).color = ColDim;
+				((Graphic)count).rectTransform.anchoredPosition = new Vector2(halfW - 27f, 0f);
+			}
+		}
 	}
 
 	private string CurrentSideKey()
@@ -6331,8 +6638,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 	{
 		_author = null;
 		_sub = null;
-		_sideDirty = true;
-		_sideScrollY = 0f;
+		UpdateSideSelection();
 		RefreshView();
 	}
 
@@ -6340,8 +6646,14 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 	{
 		_author = name;
 		_sub = null;
-		_expanded.Add(AuthorKey(name));
-		_sideDirty = true;
+		if (_expanded.Add(AuthorKey(name)))
+		{
+			_sideDirty = true;
+		}
+		else
+		{
+			UpdateSideSelection();
+		}
 		RefreshView();
 	}
 
@@ -6349,12 +6661,12 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 	{
 		_author = name;
 		_sub = null;
-		_sideDirty = true;
 		string item = AuthorKey(name);
 		if (!_expanded.Remove(item))
 		{
 			_expanded.Add(item);
 		}
+		_sideDirty = true;
 		RefreshView();
 	}
 
@@ -6362,12 +6674,12 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 	{
 		_author = author;
 		_sub = path;
-		_sideDirty = true;
 		string item = NodeKey(author, path);
 		if (!_expanded.Remove(item))
 		{
 			_expanded.Add(item);
 		}
+		_sideDirty = true;
 		RefreshView();
 	}
 
@@ -6375,8 +6687,14 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 	{
 		_author = author;
 		_sub = path;
-		_expanded.Add(AuthorKey(author));
-		_sideDirty = true;
+		if (_expanded.Add(AuthorKey(author)))
+		{
+			_sideDirty = true;
+		}
+		else
+		{
+			UpdateSideSelection();
+		}
 		RefreshView();
 	}
 
@@ -6767,7 +7085,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		int num = Mathf.Max(1, _pageRows);
 		int num2 = ((_view.Count != 0) ? ((_view.Count + _cols - 1) / _cols) : 0);
 		int num3 = ((num2 <= 0) ? 1 : ((num2 + num - 1) / num));
-		ShowInput("跳到第几页", (_pageCur + 1).ToString(CultureInfo.InvariantCulture), delegate(string v)
+		ShowInput(L("跳到第几页"), (_pageCur + 1).ToString(CultureInfo.InvariantCulture), delegate(string v)
 		{
 			if (int.TryParse(v.Trim(), out var result))
 			{
@@ -7003,6 +7321,9 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		cellClick.LeftHandler = OnCellLeftClick;
 		cellClick.DoubleHandler = OnCellDoubleClick;
 		cellClick.RightHandler = OnCellRightClick;
+		CanvasGroup cg = ((Component)val).gameObject.AddComponent<CanvasGroup>();
+		cg.alpha = 0.50f;
+		_cellFade[idx] = -CellFadeDelay(idx);
 		return ((Component)val).gameObject;
 	}
 
@@ -7174,23 +7495,23 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			}
 			List<Entry> tgl = list;
 			string cname = coll?.Name;
-			MenuAdd(list2, list3, list4, (allFav ? "取消收藏  " : "加入收藏  ") + count + " 张", col, (UnityAction)delegate
+			MenuAdd(list2, list3, list4, (allFav ? L("取消收藏  ") : L("加入收藏  ")) + count + L(" 张"), col, (UnityAction)delegate
 			{
 				SetFavBatch(paths, !allFav);
 			});
 			if (coll != null && num > 0)
 			{
-				MenuAdd(list2, list3, list4, "移出「" + Clip(cname, 8) + "」  " + num + " 张", col3, (UnityAction)delegate
+				MenuAdd(list2, list3, list4, L("移出「") + Clip(cname, 8) + L("」  ") + num + L(" 张"), col3, (UnityAction)delegate
 				{
 					RemoveEntriesFromColl(tgl, cname);
 				});
 			}
-			MenuAdd(list2, list3, list4, "移入其它分类…  " + count + " 张", col2, (UnityAction)delegate
+			MenuAdd(list2, list3, list4, L("移入其它分类…  ") + count + L(" 张"), col2, (UnityAction)delegate
 			{
 				_pickMoveFrom = null;
 				ShowCollPicker();
 			});
-			MenuAdd(list2, list3, list4, "复制 " + count + " 个卡名", col, (UnityAction)delegate
+			MenuAdd(list2, list3, list4, L("复制 ") + count + L(" 个卡名"), col, (UnityAction)delegate
 			{
 				StringBuilder stringBuilder2 = new StringBuilder();
 				for (int num5 = 0; num5 < tgl.Count; num5++)
@@ -7199,7 +7520,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 				}
 				CopyText(stringBuilder2.ToString());
 			});
-			MenuAdd(list2, list3, list4, "复制 " + count + " 条路径", col, (UnityAction)delegate
+			MenuAdd(list2, list3, list4, L("复制 ") + count + L(" 条路径"), col, (UnityAction)delegate
 			{
 				StringBuilder stringBuilder = new StringBuilder();
 				for (int n = 0; n < tgl.Count; n++)
@@ -7208,30 +7529,30 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 				}
 				CopyText(stringBuilder.ToString());
 			});
-			MenuAdd(list2, list3, list4, "只看这个作者", col, (UnityAction)delegate
+			MenuAdd(list2, list3, list4, L("只看这个作者"), col, (UnityAction)delegate
 			{
 				PickAuthor(e.Author);
 			});
-			MenuAdd(list2, list3, list4, "删除选中的 " + count + " 张", col4, (UnityAction)delegate
+			MenuAdd(list2, list3, list4, L("删除选中的 ") + count + L(" 张"), col4, (UnityAction)delegate
 			{
 				OnBatchDelete();
 			});
 		}
 		else
 		{
-			MenuAdd(list2, list3, list4, "只看这个作者", col, (UnityAction)delegate
+			MenuAdd(list2, list3, list4, L("只看这个作者"), col, (UnityAction)delegate
 			{
 				PickAuthor(e.Author);
 			});
-			MenuAdd(list2, list3, list4, "打开所在文件夹", col, (UnityAction)delegate
+			MenuAdd(list2, list3, list4, L("打开所在文件夹"), col, (UnityAction)delegate
 			{
 				RevealInExplorer(e.Path);
 			});
-			MenuAdd(list2, list3, list4, "复制卡名", col, (UnityAction)delegate
+			MenuAdd(list2, list3, list4, L("复制卡名"), col, (UnityAction)delegate
 			{
 				CopyText(e.Name);
 			});
-			MenuAdd(list2, list3, list4, "复制完整路径", col, (UnityAction)delegate
+			MenuAdd(list2, list3, list4, L("复制完整路径"), col, (UnityAction)delegate
 			{
 				CopyText(e.Path);
 			});
@@ -7251,19 +7572,19 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		List<string> list = new List<string>();
 		List<Color> list2 = new List<Color>();
 		List<UnityAction> list3 = new List<UnityAction>();
-		MenuAdd(list, list2, list3, "读取", ColAccent, (UnityAction)delegate
+		MenuAdd(list, list2, list3, L("读取"), ColAccent, (UnityAction)delegate
 		{
 			OnClickLoad();
 		});
-		MenuAdd(list, list2, list3, "导入", ColSub, (UnityAction)delegate
+		MenuAdd(list, list2, list3, L("导入"), ColSub, (UnityAction)delegate
 		{
 			OnClickImport();
 		});
-		MenuAdd(list, list2, list3, "卡片详情", ColSub, (UnityAction)delegate
+		MenuAdd(list, list2, list3, L("卡片详情"), ColSub, (UnityAction)delegate
 		{
 			ShowDetailModal(idx);
 		});
-		MenuAdd(list, list2, list3, flag ? "取消收藏" : "加入收藏", ColGold, (UnityAction)delegate
+		MenuAdd(list, list2, list3, flag ? L("取消收藏") : L("加入收藏"), ColGold, (UnityAction)delegate
 		{
 			ToggleFav(e.Path);
 		});
@@ -7273,14 +7594,14 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			string cn = curColl.Name;
 			List<Entry> one = new List<Entry>();
 			one.Add(e);
-			MenuAdd(list, list2, list3, "移出「" + Clip(cn, 10) + "」", ColGold, (UnityAction)delegate
+			MenuAdd(list, list2, list3, L("移出「") + Clip(cn, 10) + L("」"), ColGold, (UnityAction)delegate
 			{
 				RemoveEntriesFromColl(one, cn);
 			});
 		}
 		if (!string.IsNullOrEmpty(_collFilter))
 		{
-			MenuAdd(list, list2, list3, "移动到其他分类", ColAccent, (UnityAction)delegate
+			MenuAdd(list, list2, list3, L("移动到其他分类"), ColAccent, (UnityAction)delegate
 			{
 				_pickMoveFrom = _collFilter;
 				ShowCollPicker();
@@ -7288,13 +7609,13 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		}
 		else
 		{
-			MenuAdd(list, list2, list3, "加入分类", ColAccent, (UnityAction)delegate
+			MenuAdd(list, list2, list3, L("加入分类"), ColAccent, (UnityAction)delegate
 			{
 				_pickMoveFrom = null;
 				ShowCollPicker();
 			});
 		}
-		MenuAdd(list, list2, list3, "删除", ColDanger, (UnityAction)delegate
+		MenuAdd(list, list2, list3, L("删除"), ColDanger, (UnityAction)delegate
 		{
 			OnClickDelete();
 		});
@@ -7374,7 +7695,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		((UnityEvent)val4.onClick).AddListener(new UnityAction(CloseDetailModal));
 		_detailModalGo = val;
 		RectTransform val5 = NewCard("DetailCard", (Transform)(object)val2, 560f, 600f, 0f, 0f, UiTheme.Surface, RCard, true);
-		NewLabel((Transform)(object)val5, "卡片详情", 200f, 24f, -259f + 100f, 272f, 16, ColText, (TextAnchor)3);
+		NewLabel((Transform)(object)val5, L("卡片详情"), 200f, 24f, -259f + 100f, 272f, 16, ColText, (TextAnchor)3);
 		Button val6 = NewButton((Transform)(object)val5, "×", 30f, 30f, 243f, 272f, new UnityAction(CloseDetailModal));
 		PaintButton(val6, ColField, ColSub);
 		NewRect("DetailSep", (Transform)(object)val5, 512f, 1f, 0f, 246f, ColLine, raycast: false);
@@ -7385,17 +7706,17 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		((Object)val8).name = "DetailName";
 		Text val9 = NewLabel((Transform)(object)val5, Path.GetFileName(entry.Path), 512f, 16f, 0f, -98f, 11, ColDim, (TextAnchor)3);
 		((Object)val9).name = "DetailFile";
-		string[] array = new string[8] { "作者", "对象", "大小", "时长", "创建", "修改", "版本", "类型" };
+		string[] array = new string[8] { L("作者"), L("对象"), L("大小"), L("时长"), L("创建"), L("修改"), L("版本"), L("类型") };
 		string[] array2 = new string[8]
 		{
-			string.IsNullOrEmpty(entry.Author) ? "未分类" : entry.Author,
-			(entry.ObjCount > 0) ? (entry.ObjCount + " 个") : ((entry.VerParsed == 0) ? "解析中…" : "未知"),
+			string.IsNullOrEmpty(entry.Author) ? L("未分类") : entry.Author,
+			(entry.ObjCount > 0) ? (entry.ObjCount + L(" 个")) : ((entry.VerParsed == 0) ? L("解析中…") : L("未知")),
 			FormatSize(entry.Size),
-			(entry.DurParsed == 0) ? "解析中…" : ((entry.Dur > 0f) ? FormatDur(entry.Dur) : "—"),
-			(entry.CTime == DateTime.MinValue) ? "未知" : entry.CTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
-			(entry.MTime == DateTime.MinValue) ? "未知" : entry.MTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
-			string.IsNullOrEmpty(entry.Ver) ? "未知" : entry.Ver,
-			string.IsNullOrEmpty(entry.Ver) ? "未知" : (entry.Ver.StartsWith("1.1") ? "KKS 场景卡" : "KK 场景卡")
+			(entry.DurParsed == 0) ? L("解析中…") : ((entry.Dur > 0f) ? FormatDur(entry.Dur) : "—"),
+			(entry.CTime == DateTime.MinValue) ? L("未知") : entry.CTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
+			(entry.MTime == DateTime.MinValue) ? L("未知") : entry.MTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
+			string.IsNullOrEmpty(entry.Ver) ? L("未知") : entry.Ver,
+			string.IsNullOrEmpty(entry.Ver) ? L("未知") : (entry.Ver.StartsWith("1.1") ? L("KKS 场景卡") : L("KK 场景卡"))
 		};
 		float num = -132f;
 		for (int i = 0; i < array.Length; i++)
@@ -7622,12 +7943,12 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		bool batchMode = _batchMode;
 		if (batchMode)
 		{
-			_selLabel.text = ((_multi.Count == 0) ? "<color=#FFFFFF00><size=1>\u180e</size></color>批量模式：点卡片勾选，Shift 连选，Esc 退出" : ("<color=#FFFFFF00><size=1>\u180e</size></color>已选 " + _multi.Count + " 张"));
+			_selLabel.text = ((_multi.Count == 0) ? L("<color=#FFFFFF00><size=1>\u180e</size></color>批量模式：点卡片勾选，Shift 连选，Esc 退出") : (L("<color=#FFFFFF00><size=1>\u180e</size></color>已选 ") + _multi.Count + L(" 张")));
 			return;
 		}
 		if (_selected < 0 || _selected >= _view.Count)
 		{
-			_selLabel.text = "<color=#FFFFFF00><size=1>\u180e</size></color>未选择";
+			_selLabel.text = L("<color=#FFFFFF00><size=1>\u180e</size></color>未选择");
 			return;
 		}
 		Entry entry = _view[_selected];
@@ -7636,7 +7957,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		stringBuilder.Append("    ·    ").Append(FormatSize(entry.Size));
 		if (entry.ObjCount > 0)
 		{
-			stringBuilder.Append("    ·    ").Append(entry.ObjCount).Append(" 对象");
+			stringBuilder.Append("    ·    ").Append(entry.ObjCount).Append(L(" 对象"));
 		}
 		if (!string.IsNullOrEmpty(entry.Ver))
 		{
@@ -7646,7 +7967,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		{
 			stringBuilder.Append("    ·    ").Append(entry.MTime.ToString("yyyy-MM-dd HH:mm"));
 		}
-		_selLabel.text = "<color=#FFFFFF00><size=1>\u180e</size></color>" + stringBuilder.ToString();
+		_selLabel.text = "<color=#FFFFFF00><size=1>\u180e</size></color>" + Clip(stringBuilder.ToString(), 130);
 	}
 
 	private void PushNativeList()
@@ -7675,6 +7996,17 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 
 	private void ShowLoading(bool show)
 	{
+		if (_imEnabled)
+		{
+			if (show)
+			{
+				_loadStart = Time.realtimeSinceStartup;
+				_loadSawPanelGone = false;
+				_loading = true;
+			}
+			else _loading = false;
+			return;
+		}
 		if (show)
 		{
 			if ((Object)(object)_loadGo == (Object)null)
@@ -7713,8 +8045,8 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		val.offsetMax = Vector2.zero;
 		_loadGo = ((Component)val).gameObject;
 		RectTransform card = NewCard("LoadCard", (Transform)(object)val, 300f, 96f, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
-		_loadText = NewLabel((Transform)(object)card, "正在读取场景卡", 200f, 22f, 26f, 14f, 14, ColText, (TextAnchor)4);
-		NewLabel((Transform)(object)card, "读取完成后窗口自动关闭", 200f, 18f, 26f, -14f, 11, ColSub, (TextAnchor)4);
+		_loadText = NewLabel((Transform)(object)card, L("正在读取场景卡"), 200f, 22f, 26f, 14f, 14, ColText, (TextAnchor)4);
+		NewLabel((Transform)(object)card, L("读取完成后窗口自动关闭"), 200f, 18f, 26f, -14f, 11, ColSub, (TextAnchor)4);
 		_loadSpin = new Image[8];
 		for (int i = 0; i < 8; i++)
 		{
@@ -7730,7 +8062,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		if ((Object)(object)_loadText != (Object)null)
 		{
 			int num2 = (int)(num * 3f) % 4;
-			string text = "<color=#FFFFFF00><size=1>\u180e</size></color>正在读取场景卡" + new string('.', num2);
+			string text = L("<color=#FFFFFF00><size=1>\u180e</size></color>正在读取场景卡") + new string('.', num2);
 			if (_loadText.text != text)
 			{
 				_loadText.text = text;
@@ -7795,7 +8127,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 				{
 					FinishLoading();
 					Log.LogError((object)("load invoke: " + ex));
-					ShowNotice("这张卡读取失败，场景可能缺少对应 mod，或卡版本与当前游戏不匹配。");
+					ShowNotice(L("这张卡读取失败，场景可能缺少对应 mod，或卡版本与当前游戏不匹配。"));
 					return;
 				}
 			}
@@ -8159,6 +8491,11 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 
 	private void ShowCollPicker()
 	{
+		if (_imEnabled)
+		{
+			_imCollPicker = true;
+			return;
+		}
 		bool wasOpen = (Object)(object)_pickGo != (Object)null;
 		CloseCollPicker();
 		List<Entry> list = SelEntries();
@@ -8183,7 +8520,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		RectTransform val = NewRound("CollPicker", (Transform)(object)_rootRect, 460f, num3, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
 		_pickGo = ((Component)val).gameObject;
 		_pickFrame = Time.frameCount;
-		string txt = ((list.Count > 1) ? ("给选中的 " + list.Count + " 张卡指定收藏夹") : "给这张卡指定收藏夹");
+		string txt = ((list.Count > 1) ? (L("给选中的 ") + list.Count + L(" 张卡指定收藏夹")) : L("给这张卡指定收藏夹"));
 		Text val2 = NewLabel((Transform)(object)val, txt, 432f, 24f, 0f, num3 / 2f - 12f - 12f, 14, ColText, (TextAnchor)3);
 		if ((Object)(object)val2 != (Object)null)
 		{
@@ -8202,7 +8539,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 				}
 			}
 			bool flag = string.Equals(_pickTarget ?? "", coll.Name, StringComparison.OrdinalIgnoreCase);
-			string txt2 = (flag ? "● " : "○ ") + Clip(coll.Name, 13) + "     共 " + coll.Paths.Count + "  ·  已选 " + num5 + "/" + list.Count;
+			string txt2 = (flag ? "● " : "○ ") + Clip(coll.Name, 13) + L("     共 ") + coll.Paths.Count + L("  ·  已选 ") + num5 + "/" + list.Count;
 			string cn = coll.Name;
 			Button val3 = NewButton((Transform)(object)val, txt2, 300f, num - 4f, -62f, num4, (UnityAction)delegate
 			{
@@ -8228,15 +8565,15 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 			{
 				((Graphic)component3).color = (Color)(flag ? ColAccent : ColField);
 			}
-			Button val4 = NewButton((Transform)(object)val, "改", 40f, num - 6f, 132f, num4, (UnityAction)delegate
+			Button val4 = NewButton((Transform)(object)val, L("改"), 40f, num - 6f, 132f, num4, (UnityAction)delegate
 			{
-				ShowInput("重命名分类", cn, delegate(string v)
+				ShowInput(L("重命名分类"), cn, delegate(string v)
 				{
 					RenameCollection(cn, v);
 				});
 			});
 			((Object)val4).name = "CollRename_" + i;
-			Button val5 = NewButton((Transform)(object)val, "删", 40f, num - 6f, 178f, num4, (UnityAction)delegate
+			Button val5 = NewButton((Transform)(object)val, L("删"), 40f, num - 6f, 178f, num4, (UnityAction)delegate
 			{
 				DeleteCollection(cn);
 			});
@@ -8250,7 +8587,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		}
 		float y = num3 / 2f - 61f;
 		bool has = !string.IsNullOrEmpty(_pickTarget) && CollByName(_pickTarget) != null;
-		string txtAdd = (string.IsNullOrEmpty(_pickMoveFrom) ? "加入" : "移动");
+		string txtAdd = (string.IsNullOrEmpty(_pickMoveFrom) ? L("加入") : L("移动"));
 		Button val6 = NewButton((Transform)(object)val, txtAdd, 88f, 34f, -148f, y, (UnityAction)delegate
 		{
 			if (has)
@@ -8267,7 +8604,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		});
 		((Object)val6).name = "CollAdd";
 		PaintButton(val6, has ? ColAccent : ColField, has ? Color.white : ColSub);
-		Button val7 = NewButton((Transform)(object)val, "移除", 88f, 34f, -52f, y, (UnityAction)delegate
+		Button val7 = NewButton((Transform)(object)val, L("移除"), 88f, 34f, -52f, y, (UnityAction)delegate
 		{
 			if (has)
 			{
@@ -8276,18 +8613,23 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		});
 		((Object)val7).name = "CollRemove";
 		PaintButton(val7, has ? ColAccent : ColField, has ? Color.white : ColSub);
-		NewButton((Transform)(object)val, "新建分类", 112f, 34f, 56f, y, (UnityAction)delegate
+		NewButton((Transform)(object)val, L("新建分类"), 112f, 34f, 56f, y, (UnityAction)delegate
 		{
-			ShowInput("新建分类", "", delegate(string v)
+			ShowInput(L("新建分类"), "", delegate(string v)
 			{
 				AddCollection(v);
 			});
 		});
-		NewButton((Transform)(object)val, "关闭", 72f, 34f, 156f, y, new UnityAction(CloseCollPicker));
+		NewButton((Transform)(object)val, L("关闭"), 72f, 34f, 156f, y, new UnityAction(CloseCollPicker));
 	}
 
 	private void CloseCollPicker()
 	{
+		if (_imEnabled)
+		{
+			_imCollPicker = false;
+			return;
+		}
 		if ((Object)(object)_pickGo != (Object)null)
 		{
 			Object.Destroy((Object)(object)_pickGo);
@@ -8297,11 +8639,23 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 
 	private void ShowInput(string title, string initial, UnityAction<string> onOk)
 	{
-		ShowInput(title, initial, onOk, "分类名…");
+		ShowInput(title, initial, onOk, L("分类名…"));
 	}
 
 	private void ShowInput(string title, string initial, UnityAction<string> onOk, string placeholder)
 	{
+		if (_imEnabled)
+		{
+			_imDialog = new ImDialog
+			{
+				Title = title,
+				IsInput = true,
+				Input = initial ?? "",
+				Placeholder = placeholder,
+				OnInput = onOk
+			};
+			return;
+		}
 		CloseInput();
 		_inputDone = false;
 		RectTransform val = NewRound("InputBox", (Transform)(object)_rootRect, 440f, 190f, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
@@ -8323,12 +8677,12 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		_inputField.characterLimit = 32;
 		_inputField.text = initial ?? "";
 		((UnityEvent<string>)(object)_inputField.onEndEdit).AddListener((UnityAction<string>)CommitInput);
-		NewButton((Transform)(object)val, "取消", 96f, 36f, -54f, -65f, (UnityAction)delegate
+		NewButton((Transform)(object)val, L("取消"), 96f, 36f, -54f, -65f, (UnityAction)delegate
 		{
 			CloseInput();
 		});
 		_inputCb = onOk;
-		Button val5 = NewButton((Transform)(object)val, "确定", 96f, 36f, 54f, -65f, new UnityAction(CommitInputNow));
+		Button val5 = NewButton((Transform)(object)val, L("确定"), 96f, 36f, 54f, -65f, new UnityAction(CommitInputNow));
 		PaintButton(val5, ColAccent, Color.white);
 		((Selectable)_inputField).Select();
 		_inputField.ActivateInputField();
@@ -8354,6 +8708,11 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 
 	private void CloseInput()
 	{
+		if (_imEnabled)
+		{
+			if (_imDialog != null && _imDialog.IsInput) _imDialog = null;
+			return;
+		}
 		_inputDone = true;
 		if ((Object)(object)_inputField != (Object)null)
 		{
@@ -8456,7 +8815,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		}
 		else
 		{
-			ShowConfirm("确定删除选中的 " + victims.Count + " 张卡？\n（移入回收站，可从回收站恢复）", (UnityAction)delegate
+			ShowConfirm(L("确定删除选中的 ") + victims.Count + L(" 张卡？\n（移入回收站，可从回收站恢复）"), (UnityAction)delegate
 			{
 				DoBatchDelete(victims);
 			});
@@ -8514,7 +8873,7 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		if (_selected >= 0 && _selected < _view.Count)
 		{
 			Entry e = _view[_selected];
-			ShowConfirm("确定删除这张卡？\n" + e.Name + "\n（移入回收站，可从回收站恢复）", (UnityAction)delegate
+			ShowConfirm(L("确定删除这张卡？\n") + e.Name + L("\n（移入回收站，可从回收站恢复）"), (UnityAction)delegate
 			{
 				DoDelete(e);
 			});
@@ -8598,6 +8957,11 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 
 	private void ShowConfirm(string msg, UnityAction yes)
 	{
+		if (_imEnabled)
+		{
+			_imDialog = new ImDialog { Title = L("确认"), Msg = msg, YesText = L("删除"), OnYes = yes };
+			return;
+		}
 		if ((Object)(object)_confirmGo != (Object)null)
 		{
 			Object.Destroy((Object)(object)_confirmGo);
@@ -8606,12 +8970,12 @@ public class SceneBrowserPlugin : BaseUnityPlugin
 		RectTransform val = NewRound("Confirm", (Transform)(object)_rootRect, 460f, 240f, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
 		_confirmGo = ((Component)val).gameObject;
 		NewLabel((Transform)(object)val, msg, 420f, 120f, 0f, 34f, 16, ColText, (TextAnchor)4);
-		NewButton((Transform)(object)val, "取消", 100f, 44f, -60f, -72f, (UnityAction)delegate
+		NewButton((Transform)(object)val, L("取消"), 100f, 44f, -60f, -72f, (UnityAction)delegate
 		{
 			Object.Destroy((Object)(object)_confirmGo);
 			_confirmGo = null;
 		});
-		Button val2 = NewButton((Transform)(object)val, "删除", 100f, 44f, 60f, -72f, (UnityAction)delegate
+		Button val2 = NewButton((Transform)(object)val, L("删除"), 100f, 44f, 60f, -72f, (UnityAction)delegate
 		{
 			Object.Destroy((Object)(object)_confirmGo);
 			_confirmGo = null;
