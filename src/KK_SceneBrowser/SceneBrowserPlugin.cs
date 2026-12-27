@@ -143,7 +143,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	public const string Name = "KK Scene Browser";
 
-	public const string Version = "1.3.2";
+	public const string Version = "1.4";
 
 	internal const string XUnityIgnore = "\u180e";
 
@@ -179,9 +179,6 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	/// <summary>兼容模式：开启后完全不拦截读取（不弹版本确认、版本筛选默认「全部」），等同原生面板。</summary>
 	private ConfigEntry<bool> _compatCfg;
-
-	/// <summary>IMGUI 悬浮窗的独立开关快捷键（无需先点 Studio 原生的「读取」）。</summary>
-	private ConfigEntry<KeyboardShortcut> _imHotkeyCfg;
 
 	/// <summary>界面语言：zh=中文，en=English（右上角按钮同步此项）。</summary>
 	private ConfigEntry<string> _langCfg;
@@ -243,6 +240,22 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	/// <summary>每张卡片的淡入进度（秒，负值表示错峰延迟），按格子索引记录。</summary>
 	private readonly Dictionary<int, float> _cellFade = new Dictionary<int, float>();
 
+	private readonly Dictionary<int, float> _cellBorderAlpha = new Dictionary<int, float>();
+
+	private float _lastScrollYForBorder;
+
+	private Vector2 _lastMousePosForBorder;
+
+	private bool _borderHoverSuppressed;
+
+	private CanvasGroup _detailFadeGroup;
+
+	private float _detailFade = 1f;
+
+	private float _detailFadeElapsed;
+
+	private string _detailShownPath;
+
 	private Font _font;
 
 	private volatile bool _uiBuilt;
@@ -267,15 +280,29 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	private GameObject _confirmGo;
 
-	private Button _ovConfirmBtn;
-
-	private Button _compatBtn;
-
 	private Button _langBtn;
 
-	private Button _themeBtn;
+	private Button _settingsBtn;
 
-	private Button _refreshBtn;
+	private GameObject _helpGo;
+
+	private PopupAnim _helpAnim;
+
+	private GameObject _settingsGo;
+
+	private PopupAnim _settingsAnim;
+
+	private Button _settingsCompatBtn;
+
+	private Button _settingsOvBtn;
+
+	private RectTransform _pickScrollView;
+
+	private RectTransform _pickScrollContent;
+
+	private float _pickScrollY;
+
+	private Button _themeBtn;
 
 	private GameObject _ovCanvasGo;
 
@@ -375,7 +402,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	private GameObject _pickGo;
 
-	private int _pickFrame = -999;
+	private float _pickSuppressUntil = -1f;
 
 	private string _pickTarget;
 
@@ -420,6 +447,26 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	private readonly List<Text> _sideRowCounts = new List<Text>();
 
 	private readonly List<Image> _sideSelBgs = new List<Image>();
+
+	private readonly List<Vector2> _sideSelGeom = new List<Vector2>();
+
+	private readonly List<float> _sideRowTargetY = new List<float>();
+
+	private float _sideContentY;
+
+	private RectTransform _sideHoverLine;
+
+	private float _sideHoverX;
+
+	private float _sideHoverY;
+
+	private float _sideHoverW;
+
+	private int _sideHoverIdx = -1;
+
+	private int _sideSelIndex = -1;
+
+	private float _sideSelAnim = 1f;
 
 	private readonly List<string> _sideKeys = new List<string>();
 
@@ -468,6 +515,32 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	private Image[] _loadSpin;
 
 	private Text _loadText;
+
+	private sealed class PopupAnim
+	{
+		public GameObject Go;
+		public GameObject Root;
+		public Image Backdrop;
+		public float Elapsed;
+		public float Duration;
+		public bool Closing;
+		public float FromScale;
+		public float FromAlpha;
+	}
+
+	private PopupAnim _menuAnim;
+
+	private PopupAnim _detailModalAnim;
+
+	private PopupAnim _pickAnim;
+
+	private PopupAnim _inputAnim;
+
+	private string _pickToast;
+
+	private float _pickToastUntil;
+
+	private Text _pickToastLabel;
 
 	private GameObject _menuGo;
 
@@ -870,7 +943,6 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			_ovConfirmCfg = ((BaseUnityPlugin)this).Config.Bind<bool>("Save", "Confirm before overwrite", true, "点「覆盖数据」时先弹出二次确认。可以在确认窗里用开关直接关掉（会写回本配置），也可以在这里手动改回");
 			_lightThemeCfg = ((BaseUnityPlugin)this).Config.Bind<bool>("UI", "Light theme", false, "界面改用白天（浅色）配色，适合在亮环境下看。标题栏「主题」按钮可随时切换");
 			_compatCfg = ((BaseUnityPlugin)this).Config.Bind<bool>("General", "Compatibility mode (no blocking)", false, "兼容模式：开启后不再拦截读取——不弹版本不匹配确认，版本筛选默认「全部」，行为与原生场景卡面板一致。适合多个整合包 / KK 与 KKS 混用的情况。标题栏「兼容模式」按钮可随时切换");
-			_imHotkeyCfg = ((BaseUnityPlugin)this).Config.Bind<KeyboardShortcut>("UI", "Browser close shortcut", new KeyboardShortcut(KeyCode.F12), "Studio 内快速关闭本面板的快捷键；重新打开仍通过原生「读取 → 场景卡」入口。默认 F12（避开整合包里常用的 F6~F11）");
 			_langCfg = ((BaseUnityPlugin)this).Config.Bind<string>("UI", "Language", "zh", new ConfigDescription("界面语言：zh=中文，en=English（右上角按钮可随时切换）", (AcceptableValueBase)(object)new AcceptableValueList<string>(new string[2] { "zh", "en" }), new object[0]));
 			UiLang.Set(_langCfg.Value);
 			RefreshLangArrays();
@@ -1550,11 +1622,6 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 				RebuildUi();
 			}
 			TryPatchBrowserFolders();
-			if (!_loading && _imHotkeyCfg != null && _imHotkeyCfg.Value.IsDown() && (Object)(object)_rootGo != (Object)null && _rootGo.activeSelf)
-			{
-				OnClickClose();
-				return;
-			}
 			if (_loading)
 			{
 				AnimateLoading();
@@ -1706,14 +1773,47 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			PumpThumbnails();
 			UpdateScrollAndCells();
 			AnimateCellFades();
+			AnimateCellBorders();
 			if ((Object)(object)_gridFadeGroup != (Object)null && _gridFade < 1f)
 			{
 				// 切换目录/筛选时整块网格轻微缓出淡入，不做大幅变暗，避免看起来像重新加载。
 				_gridFadeElapsed += Time.unscaledDeltaTime;
-				float t = Mathf.Clamp01(_gridFadeElapsed / 0.22f);
+				float t = Mathf.Clamp01(_gridFadeElapsed / 0.30f);
 				float eased = 1f - (1f - t) * (1f - t) * (1f - t);
-				_gridFade = (t >= 1f) ? 1f : (0.80f + 0.20f * eased);
+				_gridFade = (t >= 1f) ? 1f : (0.72f + 0.28f * eased);
 				_gridFadeGroup.alpha = _gridFade;
+			}
+			if ((Object)(object)_detailFadeGroup != (Object)null && _detailFade < 1f)
+			{
+				_detailFadeElapsed += Time.unscaledDeltaTime;
+				float t = Mathf.Clamp01(_detailFadeElapsed / 0.28f);
+				float eased = 1f - (1f - t) * (1f - t) * (1f - t);
+				_detailFade = (t >= 1f) ? 1f : (0.45f + 0.55f * eased);
+				_detailFadeGroup.alpha = _detailFade;
+			}
+			AnimateSideRows();
+			AnimateSideSel();
+			UpdateSideHover();
+			AnimateSideHover();
+			AnimatePopup(ref _menuAnim);
+			AnimatePopup(ref _detailModalAnim);
+			AnimatePopup(ref _pickAnim);
+			AnimatePopup(ref _inputAnim);
+			AnimatePopup(ref _helpAnim);
+			AnimatePopup(ref _settingsAnim);
+			if (Input.GetMouseButtonDown(0) && (Object)(object)_helpGo != (Object)null && (Object)(object)_settingsGo == (Object)null && !MouseInRect(_helpGo))
+			{
+				CloseHelp();
+			}
+			if (Input.GetMouseButtonDown(0) && (Object)(object)_settingsGo != (Object)null && !MouseInRect(_settingsGo) && (Object)(object)_helpGo == (Object)null)
+			{
+				CloseSettings();
+			}
+			if ((Object)(object)_pickToastLabel != (Object)null && !string.IsNullOrEmpty(_pickToast) && Time.realtimeSinceStartup > _pickToastUntil)
+			{
+				_pickToast = null;
+				_pickToastLabel.text = L("先点选分类，再点加入 / 移除");
+				((Graphic)_pickToastLabel).color = ColDim;
 			}
 			if (_scanDone != _lastScanDone)
 			{
@@ -1744,7 +1844,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			{
 				CloseInput();
 			}
-			if (Input.GetMouseButtonDown(0) && (Object)(object)_pickGo != (Object)null && (Object)(object)_inputGo == (Object)null && Time.frameCount != _pickFrame && !MouseInRect(_pickGo))
+			if (Input.GetMouseButtonDown(0) && (Object)(object)_pickGo != (Object)null && (Object)(object)_inputGo == (Object)null && (Object)(object)_confirmGo == (Object)null && Time.unscaledTime >= _pickSuppressUntil && !MouseInRect(_pickGo))
 			{
 				CloseCollPicker();
 			}
@@ -3073,7 +3173,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	}
 
 	/// <summary>单按钮提示窗，挂在高层 Overlay Canvas 上，不随面板显隐。</summary>
-	private void ShowNotice(string msg)
+	private void ShowNotice(string msg, string title = null)
 	{
 		if (_imEnabled)
 		{
@@ -3099,7 +3199,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		((Selectable)val2).transition = (Selectable.Transition)0;
 		((UnityEvent)val2.onClick).AddListener(new UnityAction(CloseNotice));
 		RectTransform val3 = NewCard("Card", (Transform)(object)val, 520f, 220f, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
-		NewLabel((Transform)(object)val3, L("无法读取这张卡"), 460f, 26f, 0f, 68f, 17, ColText, (TextAnchor)4);
+		NewLabel((Transform)(object)val3, title ?? L("提示"), 460f, 26f, 0f, 68f, 17, ColText, (TextAnchor)4);
 		NewLabel((Transform)(object)val3, msg, 460f, 64f, 0f, 18f, 12, ColSub, (TextAnchor)4);
 		Button val4 = NewButton((Transform)(object)val3, L("知道了"), 140f, 40f, 0f, -68f, new UnityAction(CloseNotice));
 		PaintButton(val4, ColAccent, OnAccent);
@@ -3325,8 +3425,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		{
 			_ovConfirmCfg.Value = !_ovConfirmCfg.Value;
 		}
-		PaintOverwriteConfirmToggle(btn, (Object)(object)btn != (Object)(object)_ovConfirmBtn);
-		PaintOverwriteConfirmToggle(_ovConfirmBtn, true);
+		PaintOverwriteConfirmToggle(btn, true);
 	}
 
 	private void PaintOverwriteConfirmToggle(Button btn, bool compact)
@@ -3364,6 +3463,8 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		CloseOverwriteConfirm();
 		CloseNotice();
 		CloseInput();
+		CloseHelp();
+		CloseSettings();
 		CloseCollPicker();
 		CloseDrop();
 		_themePending = true;
@@ -3399,6 +3500,338 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		PaintPill(btn, UiLang.Current == UiLang.Lang.En, (UiLang.Current == UiLang.Lang.Zh) ? "语言：中文" : "Lang: EN");
 	}
 
+	private void PaintSettingsToggle(Button btn, string title = null)
+	{
+		if ((Object)(object)btn == (Object)null)
+		{
+			return;
+		}
+		PaintButton(btn, ColAccentSoft, ColAccent);
+		Text lbl = ButtonLabel(btn);
+		if ((Object)(object)lbl != (Object)null)
+		{
+			lbl.fontSize = 11;
+			lbl.text = title ?? L("设置");
+		}
+	}
+
+	private void OnClickHelp()
+	{
+		if ((Object)(object)_helpGo != (Object)null)
+		{
+			CloseHelp();
+			return;
+		}
+		CloseSettings();
+		ShowHelp();
+	}
+
+	private void ShowHelp()
+	{
+		float w = 640f;
+		float h = 520f;
+		RectTransform inner = NewCard("HelpCard", (Transform)(object)_rootRect, w, h, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
+		_helpGo = inner.parent.gameObject;
+		_helpAnim = MakePopupAnim(_helpGo, null, null, false, 0.16f);
+		NewRound("HelpAccent", (Transform)(object)inner, 3f, 18f, -w / 2f + 20f, h / 2f - 30f, ColAccent, 1, false);
+		Text head = NewLabel((Transform)(object)inner, L("使用说明"), 460f, 24f, -w / 2f + 34f + 230f, h / 2f - 30f, 15, ColText, (TextAnchor)3);
+		((Object)head).name = "HelpHead";
+		Button closeBtn = NewButton((Transform)(object)inner, "×", 30f, 30f, w / 2f - 28f, h / 2f - 30f, new UnityAction(CloseHelp));
+		PaintButton(closeBtn, ColField, ColSub);
+		NewRect("HelpSep", (Transform)(object)inner, w - 28f, 1f, 0f, h / 2f - 56f, ColLine, raycast: false);
+		string[] lines = new string[9]
+		{
+			L("· 左栏点击作者 / 目录筛选；双击目录行在资源管理器中打开"),
+			L("· 单击卡片弹出菜单：读取 / 导入 / 详情 / 收藏 / 分类 / 删除"),
+			L("· 双击卡片直接读取；Ctrl+点击多选，Shift+点击范围选择"),
+			L("· 右键卡片：只看作者 / 打开文件夹 / 复制卡名或路径"),
+			L("· 顶部搜索支持卡名 / 作者；滑杆调整每行列数；筛选条可按收藏、版本、大小、时长过滤"),
+			L("· 覆盖数据默认二次确认；兼容模式开启后不再拦截版本不匹配的读取"),
+			L("· 删除卡片与删除分类都会二次确认；更新索引可在新增文件后手动重建"),
+			L("· 设置窗口可导出 / 导入 设置 + 收藏 + 分类 数据，用于备份或分享"),
+			L("· 标题栏「帮助」按钮随时查看本说明")
+		};
+		float y = h / 2f - 84f;
+		for (int i = 0; i < lines.Length; i++)
+		{
+			Text line = NewLabel((Transform)(object)inner, lines[i], w - 56f, 26f, 0f, y, 12, ColText, (TextAnchor)3);
+			line.horizontalOverflow = (HorizontalWrapMode)1;
+			y -= 34f;
+		}
+		NewRect("HelpFootSep", (Transform)(object)inner, w - 28f, 1f, 0f, -h / 2f + 44f, ColLine, raycast: false);
+		NewLabel((Transform)(object)inner, "SD Scene Browser v" + Version, w - 56f, 20f, 0f, -h / 2f + 26f, 11, ColDim, (TextAnchor)4);
+	}
+
+	private void CloseHelp()
+	{
+		if ((Object)(object)_helpGo != (Object)null)
+		{
+			_helpAnim = MakePopupAnim(_helpGo, null, null, true, 0.12f);
+			_helpGo = null;
+		}
+	}
+
+	private void OnClickSettings()
+	{
+		if ((Object)(object)_settingsGo != (Object)null)
+		{
+			CloseSettings();
+			return;
+		}
+		CloseHelp();
+		ShowSettings();
+	}
+
+	private string BackupFile()
+	{
+		try
+		{
+			return Path.Combine(Paths.ConfigPath, "kk.scene.browser.backup.txt");
+		}
+		catch (Exception)
+		{
+			return null;
+		}
+	}
+
+	private void ExportData()
+	{
+		try
+		{
+			string file = BackupFile();
+			if (file == null)
+			{
+				return;
+			}
+			List<string> lines = new List<string>();
+			lines.Add("#kk.scene.browser backup v1");
+			lines.Add("#settings");
+			lines.Add("lang=" + UiLang.Code);
+			lines.Add("light=" + ((_lightThemeCfg == null) ? UiTheme.Light : _lightThemeCfg.Value));
+			lines.Add("compat=" + ((_compatCfg == null) ? CompatOn() : _compatCfg.Value));
+			lines.Add("ovconfirm=" + ((_ovConfirmCfg == null) ? true : _ovConfirmCfg.Value));
+			lines.Add("cols=" + _colCount);
+			lines.Add("recursive=" + ((_recursive == null) ? true : _recursive.Value));
+			lines.Add("saveauthor=" + ((_saveToAuthor == null) ? true : _saveToAuthor.Value));
+			lines.Add("#favs");
+			string[] favs = new string[_favs.Count];
+			_favs.CopyTo(favs);
+			Array.Sort(favs, StringComparer.OrdinalIgnoreCase);
+			lines.AddRange(favs);
+			lines.Add("#colls");
+			for (int i = 0; i < _colls.Count; i++)
+			{
+				lines.Add("#" + _colls[i].Name);
+				string[] paths = new string[_colls[i].Paths.Count];
+				_colls[i].Paths.CopyTo(paths);
+				Array.Sort(paths, StringComparer.OrdinalIgnoreCase);
+				lines.AddRange(paths);
+			}
+			File.WriteAllLines(file, lines.ToArray());
+			Log.LogInfo((object)("backup exported: " + file));
+			ShowNotice(L("已导出到：") + file, L("导出数据成功"));
+		}
+		catch (Exception ex)
+		{
+			Log.LogError((object)("backup export: " + ex));
+			ShowNotice(L("导出失败") + ": " + ex.Message, L("导出失败"));
+		}
+	}
+
+	private void ImportData()
+	{
+		try
+		{
+			string file = BackupFile();
+			if (file == null || !File.Exists(file))
+			{
+				ShowNotice(L("导入失败：文件不存在"), L("导入失败"));
+				return;
+			}
+			string[] array = File.ReadAllLines(file);
+			string section = "";
+			string lang = null;
+			bool? light = null;
+			bool? compat = null;
+			bool? ovconfirm = null;
+			int? cols = null;
+			bool? recursive = null;
+			bool? saveauthor = null;
+			List<string> favs = new List<string>();
+			Coll curColl = null;
+			List<Coll> colls = new List<Coll>();
+			for (int i = 0; i < array.Length; i++)
+			{
+				string line = array[i].Trim();
+				if (line.Length == 0 || line.StartsWith("#kk.scene.browser backup"))
+				{
+					continue;
+				}
+				if (line == "#settings" || line == "#favs" || line == "#colls")
+				{
+					section = line;
+					continue;
+				}
+				if (section == "#settings")
+				{
+					int eq = line.IndexOf('=');
+					if (eq <= 0) continue;
+					string k = line.Substring(0, eq).Trim();
+					string v = line.Substring(eq + 1).Trim();
+					if (k == "lang") lang = v;
+					else if (k == "light") light = v == "true";
+					else if (k == "compat") compat = v == "true";
+					else if (k == "ovconfirm") ovconfirm = v == "true";
+					else if (k == "cols") { int n; if (int.TryParse(v, out n)) cols = Mathf.Clamp(n, 4, 10); }
+					else if (k == "recursive") recursive = v == "true";
+					else if (k == "saveauthor") saveauthor = v == "true";
+				}
+				else if (section == "#favs")
+				{
+					if (line.Length > 0) favs.Add(line);
+				}
+				else if (section == "#colls")
+				{
+					if (line[0] == '#')
+					{
+						string name = line.Substring(1).Trim();
+						curColl = null;
+						if (name.Length > 0)
+						{
+							curColl = new Coll();
+							curColl.Name = name;
+							colls.Add(curColl);
+						}
+					}
+					else if (curColl != null)
+					{
+						curColl.Paths.Add(line);
+					}
+				}
+			}
+			if (lang != null && (lang == "zh" || lang == "en") && lang != UiLang.Code && _langCfg != null)
+			{
+				_langCfg.Value = lang;
+				UiLang.Set(lang);
+				RefreshLangArrays();
+				_langPending = true;
+			}
+			if (light.HasValue && light.Value != UiTheme.Light)
+			{
+				if (_lightThemeCfg != null) _lightThemeCfg.Value = light.Value;
+				UiTheme.SetLight(light.Value);
+				ApplyPalette();
+			}
+			if (compat.HasValue && _compatCfg != null)
+			{
+				_compatCfg.Value = compat.Value;
+				_verMode = (compat.Value ? 0 : (_isKks ? 1 : 2));
+			}
+			if (ovconfirm.HasValue && _ovConfirmCfg != null) _ovConfirmCfg.Value = ovconfirm.Value;
+			if (cols.HasValue && _colCountCfg != null)
+			{
+				_colCountCfg.Value = cols.Value;
+				_colCount = cols.Value;
+			}
+			if (recursive.HasValue && _recursive != null) _recursive.Value = recursive.Value;
+			if (saveauthor.HasValue && _saveToAuthor != null) _saveToAuthor.Value = saveauthor.Value;
+			if (favs.Count > 0 || colls.Count > 0)
+			{
+				_favs.Clear();
+				for (int j = 0; j < favs.Count; j++) _favs.Add(favs[j]);
+				SaveFavs();
+				_colls.Clear();
+				_colls.AddRange(colls);
+				SaveColls();
+			}
+			PaintCompatToggle(_settingsCompatBtn);
+			PaintOverwriteConfirmToggle(_settingsOvBtn, true);
+			PaintThemeToggle(_themeBtn);
+			PaintLangToggle(_langBtn);
+			UpdateToggleVisuals();
+			RefreshView(keepPos: true);
+			Log.LogInfo((object)("backup imported: favs=" + favs.Count + " colls=" + colls.Count));
+			ShowNotice(L("已导入：设置 / 收藏 / 分类"), L("导入数据成功"));
+		}
+		catch (Exception ex)
+		{
+			Log.LogError((object)("backup import: " + ex));
+			ShowNotice(L("导入失败") + ": " + ex.Message, L("导入失败"));
+		}
+	}
+
+	private void ShowSettings()
+	{
+		float w = 520f;
+		float h = 290f;
+		RectTransform inner = NewCard("SettingsCard", (Transform)(object)_rootRect, w, h, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
+		_settingsGo = inner.parent.gameObject;
+		_settingsAnim = MakePopupAnim(_settingsGo, null, null, false, 0.16f);
+		NewRound("SetAccent", (Transform)(object)inner, 3f, 18f, -w / 2f + 20f, h / 2f - 28f, ColAccent, 1, false);
+		Text head = NewLabel((Transform)(object)inner, L("设置"), 420f, 24f, -w / 2f + 34f + 210f, h / 2f - 28f, 15, ColText, (TextAnchor)3);
+		((Object)head).name = "SettingsHead";
+		Button closeBtn = NewButton((Transform)(object)inner, "×", 30f, 30f, w / 2f - 28f, h / 2f - 28f, new UnityAction(CloseSettings));
+		PaintButton(closeBtn, ColField, ColSub);
+		NewRect("SetSep", (Transform)(object)inner, w - 28f, 1f, 0f, h / 2f - 52f, ColLine, raycast: false);
+		NewLabel((Transform)(object)inner, L("功能开关"), w - 56f, 18f, -20f, h / 2f - 70f, 12, ColDim, (TextAnchor)3);
+		_settingsCompatBtn = NewButton((Transform)(object)inner, "", 150f, 28f, -w / 2f + 92f, h / 2f - 100f, (UnityAction)delegate
+		{
+			ToggleCompat(_settingsCompatBtn);
+		});
+		((Object)_settingsCompatBtn).name = "Set_CompatMode";
+		PaintCompatToggle(_settingsCompatBtn);
+		_settingsOvBtn = NewButton((Transform)(object)inner, "", 150f, 28f, -w / 2f + 92f, h / 2f - 132f, (UnityAction)delegate
+		{
+			ToggleOverwriteConfirm(_settingsOvBtn);
+		});
+		((Object)_settingsOvBtn).name = "Set_OverwriteConfirm";
+		PaintOverwriteConfirmToggle(_settingsOvBtn, true);
+		Button refreshBtn = NewButton((Transform)(object)inner, L("更新索引"), 150f, 28f, -w / 2f + 92f, h / 2f - 164f, new UnityAction(OnClickRefreshIndex));
+		((Object)refreshBtn).name = "Set_RefreshIndex";
+		PaintButton(refreshBtn, ColAccentSoft, ColAccent);
+		NewRect("SetSep2", (Transform)(object)inner, w - 28f, 1f, 0f, h / 2f - 186f, ColLine, raycast: false);
+		NewLabel((Transform)(object)inner, L("数据备份"), w - 56f, 18f, -20f, h / 2f - 204f, 12, ColDim, (TextAnchor)3);
+		Button exportBtn = NewButton((Transform)(object)inner, L("导出数据"), 120f, 30f, -w / 2f + 76f, h / 2f - 238f, new UnityAction(ExportData));
+		((Object)exportBtn).name = "Set_Export";
+		PaintButton(exportBtn, ColAccent, OnAccent);
+		Button importBtn = NewButton((Transform)(object)inner, L("导入数据"), 120f, 30f, -w / 2f + 212f, h / 2f - 238f, new UnityAction(ImportData));
+		((Object)importBtn).name = "Set_Import";
+		PaintButton(importBtn, ColField, ColText);
+		Button folderBtn = NewButton((Transform)(object)inner, L("打开目录"), 120f, 30f, -w / 2f + 370f, h / 2f - 238f, new UnityAction(OpenBackupFolder));
+		((Object)folderBtn).name = "Set_OpenFolder";
+		PaintButton(folderBtn, ColField, ColSub);
+		string bf = BackupFile();
+		Text pathLbl = NewLabel((Transform)(object)inner, L("备份文件：") + (bf ?? "-"), w - 56f, 18f, 0f, -h / 2f + 15f, 10, ColDim, (TextAnchor)4);
+		pathLbl.horizontalOverflow = (HorizontalWrapMode)1;
+	}
+
+	private void OpenBackupFolder()
+	{
+		try
+		{
+			string dir = Paths.ConfigPath;
+			if (Directory.Exists(dir))
+			{
+				Process.Start("explorer.exe", "\"" + dir + "\"");
+			}
+		}
+		catch (Exception ex)
+		{
+			Log.LogError((object)("open backup folder: " + ex));
+		}
+	}
+
+	private void CloseSettings()
+	{
+		if ((Object)(object)_settingsGo != (Object)null)
+		{
+			_settingsAnim = MakePopupAnim(_settingsGo, null, null, true, 0.12f);
+			_settingsGo = null;
+			_settingsCompatBtn = null;
+			_settingsOvBtn = null;
+		}
+	}
+
 	/// <summary>颜色在构建时写进各控件，换肤只能整棵拆掉重来（下一次 Update 起分帧重建）。</summary>
 	private void RebuildUi()
 	{
@@ -3408,6 +3841,18 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		_panelFade = 1f;
 		_gridFade = 1f;
 		_gridFadeElapsed = 0f;
+		_detailFade = 1f;
+		_detailFadeElapsed = 0f;
+		_detailShownPath = null;
+		if (_menuAnim != null && (Object)(object)_menuAnim.Root != (Object)null) Object.Destroy((Object)(object)_menuAnim.Root);
+		if (_menuAnim != null && (Object)(object)_menuAnim.Go != (Object)null) Object.Destroy((Object)(object)_menuAnim.Go);
+		if (_detailModalAnim != null && (Object)(object)_detailModalAnim.Root != (Object)null) Object.Destroy((Object)(object)_detailModalAnim.Root);
+		_menuAnim = null;
+		_detailModalAnim = null;
+		if (_pickAnim != null && (Object)(object)_pickAnim.Root != (Object)null) Object.Destroy((Object)(object)_pickAnim.Root);
+		_pickAnim = null;
+		if (_inputAnim != null) Object.Destroy((Object)(object)(_inputAnim.Root != null ? _inputAnim.Root : _inputAnim.Go));
+		_inputAnim = null;
 		_needsRefresh = true;
 		// 页码按钮是新建的，内容签名必须清掉，否则 UpdatePager 会以为已经刷过而整列留空。
 		_pageSig = null;
@@ -3415,9 +3860,19 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		_panelInner = null;
 		_panelInnerGroup = null;
 		_rootRect = null;
+		_helpGo = null;
+		_helpAnim = null;
+		_settingsGo = null;
+		_settingsAnim = null;
+		_settingsCompatBtn = null;
+		_settingsOvBtn = null;
+		_settingsBtn = null;
+		_pickScrollView = null;
+		_pickScrollContent = null;
 		_contentRect = null;
 		_viewportRect = null;
 		_gridFadeGroup = null;
+		_detailFadeGroup = null;
 		_sbTrack = null;
 		_sbThumb = null;
 		_pageGo = null;
@@ -3429,6 +3884,13 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		_sideRowTexts.Clear();
 		_sideRowCounts.Clear();
 		_sideSelBgs.Clear();
+		_sideSelGeom.Clear();
+		_sideRowTargetY.Clear();
+		_sideHoverLine = null;
+		_sideHoverIdx = -1;
+		_sideHoverW = 0f;
+		_sideSelIndex = -1;
+		_sideSelAnim = 1f;
 		_sideKeys.Clear();
 		_sideRowDefs.Clear();
 		_detailVals.Clear();
@@ -4238,6 +4700,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			}
 		}
 		ClearCells();
+		_detailShownPath = "";
 		UpdateToggleVisuals();
 		UpdateSortButtonVisuals();
 		UpdateSelectionLabel();
@@ -4250,7 +4713,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			Log.LogInfo((object)("restore scroll: " + _scrollY));
 		}
 		// 切换作者 / 目录 / 筛选 / 排序时轻微淡入，配合逐卡错峰淡入，避免硬切也避免整体闪暗。
-		_gridFade = 0.80f;
+		_gridFade = 0.72f;
 		_gridFadeElapsed = 0f;
 		if ((Object)(object)_gridFadeGroup != (Object)null)
 		{
@@ -4258,9 +4721,101 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		}
 	}
 
+	/// <summary>卡片边框渐变：悬浮或选中时渐入青绿描边，离开时渐隐。</summary>
+	private void AnimateCellBorders()
+	{
+		float k = 1f - Mathf.Exp(-20f * Time.unscaledDeltaTime);
+		Vector2 mp = new Vector2(Input.mousePosition.x, Input.mousePosition.y);
+		bool mouseMoved = Vector2.Distance(mp, _lastMousePosForBorder) > 1f;
+		_lastMousePosForBorder = mp;
+		if (Mathf.Abs(_scrollY - _lastScrollYForBorder) > 0.5f)
+		{
+			_lastScrollYForBorder = _scrollY;
+			_borderHoverSuppressed = true;
+		}
+		else if (mouseMoved)
+		{
+			_borderHoverSuppressed = false;
+		}
+		bool mouseInGrid = (Object)(object)_viewportRect != (Object)null && RectTransformUtility.RectangleContainsScreenPoint(_viewportRect, mp, (Camera)null);
+		HashSet<int> active = new HashSet<int>();
+		foreach (KeyValuePair<int, GameObject> kv in _cells)
+		{
+			int idx = kv.Key;
+			GameObject cell = kv.Value;
+			if ((Object)(object)cell == (Object)null || idx < 0 || idx >= _view.Count) continue;
+			active.Add(idx);
+			Image border = cell.GetComponent<Image>();
+			if ((Object)(object)border == (Object)null) continue;
+			float a;
+			if (!_cellBorderAlpha.TryGetValue(idx, out a)) a = 0f;
+			bool hover = !_borderHoverSuppressed && mouseInGrid && RectTransformUtility.RectangleContainsScreenPoint(cell.GetComponent<RectTransform>(), mp, (Camera)null);
+			float target = hover ? 1f : 0f;
+			a += (target - a) * k;
+			if (Mathf.Abs(a - target) < 0.02f) a = target;
+			_cellBorderAlpha[idx] = a;
+			((Graphic)border).color = (a <= 0f) ? ColCard : Color.Lerp(ColCard, ColAccentLine, a);
+		}
+		List<int> stale = new List<int>();
+		foreach (int key in _cellBorderAlpha.Keys) if (!active.Contains(key)) stale.Add(key);
+		for (int i = 0; i < stale.Count; i++) _cellBorderAlpha.Remove(stale[i]);
+	}
+
+	private static PopupAnim MakePopupAnim(GameObject go, GameObject root, Image backdrop, bool closing, float duration)
+	{
+		PopupAnim a = new PopupAnim
+		{
+			Go = go,
+			Root = root,
+			Backdrop = backdrop,
+			Duration = duration,
+			Closing = closing,
+			FromScale = go != null ? go.transform.localScale.x : 1f,
+			FromAlpha = backdrop != null ? ((Graphic)backdrop).color.a : 1f
+		};
+		if (!closing && go != null) go.transform.localScale = Vector3.zero;
+		return a;
+	}
+
+	private static void AnimatePopup(ref PopupAnim a)
+	{
+		if (a == null) return;
+		if ((Object)(object)a.Go == (Object)null)
+		{
+			if (a.Closing && (Object)(object)a.Root != (Object)null) Object.Destroy((Object)(object)a.Root);
+			a = null;
+			return;
+		}
+		a.Elapsed += Time.unscaledDeltaTime;
+		float t = Mathf.Clamp01(a.Elapsed / a.Duration);
+		float eased = 1f - (1f - t) * (1f - t) * (1f - t);
+		float s = a.Closing ? Mathf.Lerp(a.FromScale, 0f, eased) : Mathf.Lerp(0.01f, 1f, eased);
+		a.Go.transform.localScale = new Vector3(s, s, 1f);
+		if ((Object)(object)a.Backdrop != (Object)null)
+		{
+			// 遮罩跟随卡片缩放同步淡入淡出，避免先出现一层底色再慢慢放大内容。
+			Color c = ((Graphic)a.Backdrop).color;
+			float f = a.Closing ? (1f - eased) : eased;
+			c.a = a.FromAlpha * f;
+			((Graphic)a.Backdrop).color = c;
+		}
+		if (t >= 1f)
+		{
+			if (a.Closing)
+			{
+				Object.Destroy((Object)(object)(a.Root != null ? a.Root : a.Go));
+			}
+			else
+			{
+				a.Go.transform.localScale = Vector3.one;
+			}
+			a = null;
+		}
+	}
+
 	private float CellFadeDelay(int idx)
 	{
-		return Mathf.Min(0.10f, (idx % Mathf.Max(1, _cols)) * 0.018f + (idx / Mathf.Max(1, _cols)) * 0.012f);
+		return Mathf.Min(0.14f, (idx % Mathf.Max(1, _cols)) * 0.024f + (idx / Mathf.Max(1, _cols)) * 0.018f);
 	}
 
 	private void AnimateCellFades()
@@ -4289,9 +4844,9 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 				_cellFade[key] = t;
 				continue;
 			}
-			float p = Mathf.Clamp01(t / 0.26f);
+			float p = Mathf.Clamp01(t / 0.30f);
 			float eased = 1f - (1f - p) * (1f - p) * (1f - p);
-			cg.alpha = (p >= 1f) ? 1f : (0.50f + 0.50f * eased);
+			cg.alpha = (p >= 1f) ? 1f : (0.35f + 0.65f * eased);
 			if (p >= 1f) _cellFade.Remove(key);
 			else _cellFade[key] = t;
 		}
@@ -4529,11 +5084,6 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		Entry entry = _view[idx];
 		bool flag = idx == _selected;
 		bool flag2 = _multi.Count > 0 && _multi.Contains(entry.Path);
-		Image component2 = value.GetComponent<Image>();
-		if ((Object)(object)component2 != (Object)null)
-		{
-			((Graphic)component2).color = (Color)((flag2 || flag) ? ColAccentLine : ColCard);
-		}
 		Transform bgT = value.transform.Find("Bg");
 		if ((Object)(object)bgT != (Object)null)
 		{
@@ -4663,6 +5213,17 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			return;
 		}
 		bool flag = _selected >= 0 && _selected < _view.Count;
+		string shown = flag ? _view[_selected].Path : "";
+		if (!string.Equals(shown, _detailShownPath, StringComparison.OrdinalIgnoreCase))
+		{
+			_detailShownPath = shown;
+			if (_uiBuilt && (Object)(object)_detailFadeGroup != (Object)null)
+			{
+				_detailFade = 0.45f;
+				_detailFadeElapsed = 0f;
+				_detailFadeGroup.alpha = _detailFade;
+			}
+		}
 		if (_detailGo.activeSelf != flag)
 		{
 			_detailGo.SetActive(flag);
@@ -4838,6 +5399,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		}
 		_cells.Clear();
 		_cellFade.Clear();
+		_cellBorderAlpha.Clear();
 	}
 
 	private static Texture2D PlaceholderTex()
@@ -4990,6 +5552,13 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		_uiStage++;
 	}
 
+	private static void TopAnchor(RectTransform rt)
+	{
+		rt.anchorMin = new Vector2(0.5f, 1f);
+		rt.anchorMax = new Vector2(0.5f, 1f);
+		rt.pivot = new Vector2(0.5f, 1f);
+	}
+
 	private RectTransform NewRect(string name, Transform parent, float w, float h, float x, float y, Color color, bool raycast)
 	{
 		GameObject val = new GameObject(name);
@@ -5097,10 +5666,8 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	private void FitHeaderButtons()
 	{
 		FitButtonText(_langBtn, 66f, 11, 9);
-		FitButtonText(_compatBtn, 66f, 11, 9);
-		FitButtonText(_ovConfirmBtn, 66f, 11, 9);
 		FitButtonText(_themeBtn, 66f, 11, 9);
-		FitButtonText(_refreshBtn, 82f, 11, 9);
+		FitButtonText(_settingsBtn, 66f, 11, 9);
 	}
 
 	/// <summary>在胶囊开关左侧放一个状态小圆点，文字右移让出空间。</summary>
@@ -5219,11 +5786,11 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	{
 		RectTransform val3 = _panelInner;
 		float num = 490f;
-		Text val4 = NewLabel((Transform)(object)val3, L("SD卡管理器 <size=13><color=#74869A>v") + Version + " · " + _runtimeTag + "</color></size>", 360f, 32f, PanelLeft + 22f + 180f, num - 26f, 21, ColText, (TextAnchor)3);
+		Text val4 = NewLabel((Transform)(object)val3, "SD Scene Browser <size=13><color=#74869A>v" + Version + " · " + _runtimeTag + "</color></size>", 360f, 32f, PanelLeft + 22f + 180f, num - 26f, 21, ColText, (TextAnchor)3);
 		((Object)val4).name = "Title";
-		_pathLabel = NewLabel((Transform)(object)val3, "", PanelW - 242f, 18f, PanelLeft + 22f + (PanelW - 242f) / 2f, num - 52f, 12, ColDim, (TextAnchor)3);
+		_pathLabel = NewLabel((Transform)(object)val3, "", 980f, 18f, PanelLeft + 22f + 490f, num - 52f, 12, ColDim, (TextAnchor)3);
 		((Object)_pathLabel).name = "PathLabel";
-		_statusLabel = NewLabel((Transform)(object)val3, "", 300f, 18f, PanelRight - 66f - 150f, num - 52f, 12, ColDim, (TextAnchor)5);
+		_statusLabel = NewLabel((Transform)(object)val3, "", 300f, 18f, PanelRight - 66f - 150f, num - 24f, 12, ColDim, (TextAnchor)5);
 		((Object)_statusLabel).name = "StatusLabel";
 		Button val5 = NewButton((Transform)(object)val3, "×", 34f, 34f, PanelRight - 34f, num - 24f, new UnityAction(OnClickClose));
 		((Object)val5).name = "Btn_Close";
@@ -5233,34 +5800,19 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			closeLbl.fontSize = 20;
 		}
 		PaintButton(val5, UiTheme.SurfaceAlt, ColText);
-		Button refreshBtn = NewButton((Transform)(object)val3, L("更新索引"), 92f, 26f, 648f, num - 24f, new UnityAction(OnClickRefreshIndex));
-		_refreshBtn = refreshBtn;
-		((Object)refreshBtn).name = "Btn_RefreshIndex";
-		Text refreshLbl = ButtonLabel(refreshBtn);
-		if ((Object)(object)refreshLbl != (Object)null)
-		{
-			refreshLbl.fontSize = 11;
-		}
-		PaintButton(refreshBtn, ColAccentSoft, ColAccent);
-		NewRect("HeaderSep", (Transform)(object)val3, 1f, 20f, 598f, num - 24f, ColLine, raycast: false);
-		_ovConfirmBtn = NewButton((Transform)(object)val3, "", 96f, 26f, 546f, num - 24f, (UnityAction)delegate
-		{
-			ToggleOverwriteConfirm(_ovConfirmBtn);
-		});
-		((Object)_ovConfirmBtn).name = "Btn_OverwriteConfirmCfg";
-		PaintOverwriteConfirmToggle(_ovConfirmBtn, true);
-		Button themeBtn = NewButton((Transform)(object)val3, "", 96f, 26f, 448f, num - 24f, new UnityAction(OnClickTheme));
+		Button helpBtn = NewButton((Transform)(object)val3, L("帮助"), 96f, 26f, 682f, num - 52f, new UnityAction(OnClickHelp));
+		((Object)helpBtn).name = "Btn_Help";
+		PaintSettingsToggle(helpBtn, L("帮助"));
+		Button settingsBtn = NewButton((Transform)(object)val3, "", 96f, 26f, 580f, num - 52f, new UnityAction(OnClickSettings));
+		_settingsBtn = settingsBtn;
+		((Object)settingsBtn).name = "Btn_Settings";
+		PaintSettingsToggle(settingsBtn);
+		NewRect("HeaderSep", (Transform)(object)val3, 1f, 20f, 318f, num - 52f, ColLine, raycast: false);
+		Button themeBtn = NewButton((Transform)(object)val3, "", 96f, 26f, 478f, num - 52f, new UnityAction(OnClickTheme));
 		_themeBtn = themeBtn;
 		((Object)themeBtn).name = "Btn_Theme";
 		PaintThemeToggle(themeBtn);
-		Button compatBtn = NewButton((Transform)(object)val3, "", 96f, 26f, 350f, num - 24f, (UnityAction)delegate
-		{
-			ToggleCompat(_compatBtn);
-		});
-		_compatBtn = compatBtn;
-		((Object)_compatBtn).name = "Btn_CompatMode";
-		PaintCompatToggle(_compatBtn);
-		_langBtn = NewButton((Transform)(object)val3, "", 96f, 26f, 250f, num - 24f, new UnityAction(OnClickLang));
+		_langBtn = NewButton((Transform)(object)val3, "", 96f, 26f, 376f, num - 52f, new UnityAction(OnClickLang));
 		((Object)_langBtn).name = "Btn_Language";
 		PaintLangToggle(_langBtn);
 		NewRect("Sep1", (Transform)(object)val3, PanelW - 56f, 1f, 0f, 422f, ColLine, raycast: false);
@@ -5270,9 +5822,9 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	{
 		RectTransform val3 = _panelInner;
 		float num = 490f;
-		float num2 = num - 146f;
+		float num2 = num - 96f; // 上排：搜索 + 缩略图 + 排序/批量
 		NewCard("FilterBar", (Transform)(object)val3, GridRight - GridLeft, 96f, (GridLeft + GridRight) / 2f, 370f, ColSurface, RCard, false);
-		float y = (_chipY = num - 96f);
+		float y = (_chipY = num - 146f); // 下排：筛选 chip
 		// 左侧：搜索栏（BuildSearchBox 构建）+ 缩略图列数；右侧：排序 + 升降序 + 批量按钮。
 		// 卡片计数移到下方信息栏右侧（见 UiStageGrid）。
 		_sliderW = 112f;
@@ -5333,7 +5885,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	private void UiStageGrid()
 	{
 		RectTransform val3 = _panelInner;
-		float num2 = 490f - 146f;
+		float num2 = 490f - 96f;
 		_viewH = ViewH;
 		float y2 = -21f;
 		NewCard("GridBg", (Transform)(object)val3, GridRight - GridLeft, 686f, (GridLeft + GridRight) / 2f, y2, UiTheme.Sunken, RCard, false);
@@ -5366,10 +5918,10 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		_countLabel = NewLabel((Transform)(object)val3, "", 140f, 22f, GridRight - 90f, -432f, 13, ColSub, (TextAnchor)5);
 		((Object)_countLabel).name = "CountLabel";
 		_batchGo.Clear();
-		float x = 490f;
-		AddBatchButton((Transform)(object)val3, L("全选"), 62f, ref x, num2, new UnityAction(SelectAllInView));
-		AddBatchButton((Transform)(object)val3, L("本页全选"), 84f, ref x, num2, new UnityAction(SelectAllVisible));
-		AddBatchButton((Transform)(object)val3, L("取消"), 62f, ref x, num2, new UnityAction(OnClearMulti));
+		float x = 485f;
+		AddBatchButton((Transform)(object)val3, L("全选"), 76f, ref x, num2, new UnityAction(SelectAllInView));
+		AddBatchButton((Transform)(object)val3, L("本页全选"), 88f, ref x, num2, new UnityAction(SelectAllVisible));
+		AddBatchButton((Transform)(object)val3, L("取消"), 66f, ref x, num2, new UnityAction(OnClearMulti));
 		RectTransform val10 = NewRect("Pager", (Transform)(object)val3, 36f, _viewH, PagerX, y2, new Color(0f, 0f, 0f, 0f), raycast: false);
 		_pageGo = ((Component)val10).gameObject;
 		_pagePrev = NewButton((Transform)(object)val10, "∧\n∧", 26f, 26f, 0f, 0f, new UnityAction(OnPageFirst));
@@ -5421,7 +5973,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	private void BuildSearchBox(Transform panel)
 	{
-		float y = 344f;
+		float y = 394f;
 		// 独立搜索胶囊：描边容器（聚焦高亮）+ 内层填充 + 青绿「搜索」标识 + 范围下拉 + 宽输入区 + 清空按钮
 		RectTransform val = (_searchBox = NewRound("SearchBox", panel, 360f, 34f, -321f, y, ColBorder, RChip, true));
 		_searchGo = ((Component)val).gameObject;
@@ -5484,7 +6036,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		}
 		else
 		{
-			ShowDrop(8, -421f, 331f);
+			ShowDrop(8, -421f, 381f);
 		}
 	}
 
@@ -5557,6 +6109,12 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		_sideContent.anchorMax = new Vector2(0.5f, 1f);
 		_sideContent.pivot = new Vector2(0.5f, 1f);
 		_sideContent.anchoredPosition = Vector2.zero;
+		_sideHoverLine = NewRect("HoverUnderline", (Transform)(object)_sideContent, 160f, 1.5f, 0f, -27f, new Color(0.62f, 0.86f, 0.83f, 0.5f), false);
+		_sideHoverLine.anchorMin = new Vector2(0.5f, 1f);
+		_sideHoverLine.anchorMax = new Vector2(0.5f, 1f);
+		_sideHoverLine.pivot = new Vector2(0.5f, 1f);
+		_sideHoverW = 0f;
+		_sideHoverIdx = -1;
 		_sideDirty = true;
 	}
 
@@ -5565,6 +6123,8 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		float num = ViewH;
 		float y = -21f;
 		RectTransform card = NewCard("Detail", panel, 300f, num, 662f, y, ColDetailBg, RCard, true);
+		_detailFadeGroup = ((Component)card).gameObject.AddComponent<CanvasGroup>();
+		_detailFadeGroup.alpha = 1f;
 		RectTransform val = NewRect("DBody", (Transform)(object)card, 294f, num - 2f, 0f, 0f, new Color(0f, 0f, 0f, 0f), raycast: false);
 		_detailGo = ((Component)val).gameObject;
 		_detailEmpty = NewLabel((Transform)(object)card, L("未选择卡片"), 200f, 26f, 0f, 0f, 13, ColDim, (TextAnchor)4);
@@ -6430,11 +6990,23 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	{
 		_sideContentH = (float)list.Count * 26f + 8f;
 		_sideContent.sizeDelta = new Vector2(192f, _sideContentH);
+		HashSet<string> oldKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		for (int k = 0; k < _sideRows.Count && k < _sideKeys.Count; k++)
+		{
+			if (_sideKeys[k] != null && (Object)(object)_sideRows[k] != (Object)null) oldKeys.Add(_sideKeys[k]);
+		}
+		bool animate = _uiBuilt && oldKeys.Count > 0;
+		while (_sideRowTargetY.Count < list.Count) _sideRowTargetY.Add(0f);
 		for (int i = 0; i < list.Count; i++)
 		{
-			if (i >= _sideRows.Count || (Object)(object)_sideRows[i] == (Object)null)
+			bool isNew = animate && !oldKeys.Contains(list[i].Key);
+			bool created = i >= _sideRows.Count || (Object)(object)_sideRows[i] == (Object)null;
+			if (created) CreateSideRow(i);
+			if (isNew && !created)
 			{
-				CreateSideRow(i);
+				// 新展开的行从上一行（父行）的位置滑出，文字始终保持全不透明。
+				float prevY = (i > 0 && i - 1 < _sideRowTargetY.Count) ? _sideRowTargetY[i - 1] : (-4f - i * 26f);
+				((Component)_sideRows[i]).GetComponent<RectTransform>().anchoredPosition = new Vector2(0f, prevY);
 			}
 			UpdateSideRow(i, list[i]);
 		}
@@ -6448,12 +7020,15 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			if (i < _sideRowTexts.Count) { _sideRowTexts.RemoveAt(i); }
 			if (i < _sideRowCounts.Count) { _sideRowCounts.RemoveAt(i); }
 			if (i < _sideSelBgs.Count) { _sideSelBgs.RemoveAt(i); }
+			if (i < _sideSelGeom.Count) { _sideSelGeom.RemoveAt(i); }
+			if (i < _sideRowTargetY.Count) { _sideRowTargetY.RemoveAt(i); }
 			if (i < _sideKeys.Count) { _sideKeys.RemoveAt(i); }
 			if (i < _sideRowDefs.Count) { _sideRowDefs.RemoveAt(i); }
 		}
 		float maxY = Mathf.Max(0f, _sideContentH - _sideViewH);
 		_sideScrollY = Mathf.Clamp(_sideScrollY, 0f, maxY);
-		_sideContent.anchoredPosition = new Vector2(0f, _sideScrollY);
+		if (!animate) _sideContentY = _sideScrollY;
+		_sideContent.anchoredPosition = new Vector2(0f, _sideContentY);
 		UpdateSideSelection();
 	}
 
@@ -6494,6 +7069,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			_sideRowTexts.Add(null);
 			_sideRowCounts.Add(null);
 			_sideSelBgs.Add(null);
+			_sideSelGeom.Add(Vector2.zero);
 		}
 		_sideRows[idx] = val;
 		_sideRowTexts[idx] = label;
@@ -6512,19 +7088,30 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		{
 			return;
 		}
-		((Component)val).GetComponent<RectTransform>().anchoredPosition = new Vector2(0f, -4f - (float)idx * 26f);
+		float targetY = -4f - (float)idx * 26f;
+		while (_sideRowTargetY.Count <= idx) { _sideRowTargetY.Add(targetY); }
+		_sideRowTargetY[idx] = targetY;
+		RectTransform rowRt = ((Component)val).GetComponent<RectTransform>();
+		if (Mathf.Abs(rowRt.anchoredPosition.y - targetY) > 400f)
+		{
+			rowRt.anchoredPosition = new Vector2(0f, targetY);
+		}
 		float halfW = (192f - 6f) / 2f;
 		float slotLeft = (0f - halfW) + 3f + (float)Mathf.Min(row.Depth, 5) * 11f;
 		bool hasToggle = row.OnToggle != null;
 		float textLeft = slotLeft + (hasToggle ? 12f : 2f);
 		float selLeft = slotLeft - 2f;
 		float selRight = halfW - 4f;
+		float selW = Mathf.Max(20f, selRight - selLeft);
+		float selCx = (selLeft + selRight) / 2f;
+		while (_sideSelGeom.Count <= idx) { _sideSelGeom.Add(Vector2.zero); }
+		_sideSelGeom[idx] = new Vector2(selW, selCx);
 		Image selImg = _sideSelBgs[idx];
 		if ((Object)(object)selImg != (Object)null)
 		{
 			RectTransform selRt = ((Graphic)selImg).rectTransform;
-			selRt.sizeDelta = new Vector2(Mathf.Max(20f, selRight - selLeft), 20f);
-			selRt.anchoredPosition = new Vector2((selLeft + selRight) / 2f, 0f);
+			selRt.sizeDelta = new Vector2(selW, 20f);
+			selRt.anchoredPosition = new Vector2(selCx, 0f);
 		}
 		Transform arrowTr = ((Component)val).transform.Find("Arrow");
 		if ((Object)(object)arrowTr != (Object)null)
@@ -6588,34 +7175,141 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			return;
 		}
 		string b = CurrentSideKey();
+		int selIdx = -1;
 		for (int i = 0; i < _sideRows.Count && i < _sideKeys.Count; i++)
 		{
-			if (!((Object)(object)_sideRows[i] == (Object)null))
+			if ((Object)(object)_sideRows[i] == (Object)null) continue;
+			string text = _sideKeys[i];
+			bool flag = text != null && string.Equals(text, b, StringComparison.OrdinalIgnoreCase);
+			if (flag) selIdx = i;
+			if (i < _sideSelBgs.Count && (Object)(object)_sideSelBgs[i] != (Object)null)
 			{
-				string text = _sideKeys[i];
-				bool flag = text != null && string.Equals(text, b, StringComparison.OrdinalIgnoreCase);
-				if (i < _sideSelBgs.Count && (Object)(object)_sideSelBgs[i] != (Object)null)
-				{
-					((Graphic)_sideSelBgs[i]).color = (Color)(flag ? ColSideSel : new Color(0f, 0f, 0f, 0f));
-				}
-				if (i < _sideRowTexts.Count && (Object)(object)_sideRowTexts[i] != (Object)null)
-				{
-					((Graphic)_sideRowTexts[i]).color = (flag ? ColText : ColSideRow);
-				}
-				if (i < _sideRowCounts.Count && (Object)(object)_sideRowCounts[i] != (Object)null)
-				{
-					((Graphic)_sideRowCounts[i]).color = (flag ? ColAccent : ColDim);
-				}
-
+				((Graphic)_sideSelBgs[i]).color = new Color(0f, 0f, 0f, 0f);
 			}
+			if (i < _sideRowTexts.Count && (Object)(object)_sideRowTexts[i] != (Object)null)
+			{
+				((Graphic)_sideRowTexts[i]).color = (flag ? ColAccent : ColSideRow);
+			}
+			if (i < _sideRowCounts.Count && (Object)(object)_sideRowCounts[i] != (Object)null)
+			{
+				((Graphic)_sideRowCounts[i]).color = (flag ? ColText : ColDim);
+			}
+		}
+		if (selIdx != _sideSelIndex)
+		{
+			_sideSelIndex = selIdx;
+			_sideSelAnim = 0f;
+		}
+		AnimateSideSel();
+	}
+
+	/// <summary>选中行底色从左侧向右蔓延的缓出动画。</summary>
+	private void AnimateSideSel()
+	{
+		if (_sideSelAnim >= 1f) return;
+		_sideSelAnim = Mathf.Min(1f, _sideSelAnim + Time.unscaledDeltaTime / 0.24f);
+		float p = _sideSelAnim;
+		float eased = 1f - (1f - p) * (1f - p) * (1f - p);
+		for (int i = 0; i < _sideSelBgs.Count; i++)
+		{
+			Image bg = _sideSelBgs[i];
+			if ((Object)(object)bg == (Object)null) continue;
+			if (i == _sideSelIndex && i < _sideSelGeom.Count)
+			{
+				Vector2 g = _sideSelGeom[i];
+				float w = g.x * eased;
+				RectTransform rt = ((Graphic)bg).rectTransform;
+				rt.sizeDelta = new Vector2(Mathf.Max(1f, w), 20f);
+				rt.anchoredPosition = new Vector2(g.y - (g.x - w) / 2f, 0f);
+				((Graphic)bg).color = ColSideSel;
+			}
+			else ((Graphic)bg).color = new Color(0f, 0f, 0f, 0f);
+		}
+	}
+
+	/// <summary>找出鼠标悬浮的目录行（不翻转 Y：Input.mousePosition 与 RectTransformUtility 同为左下原点）。</summary>
+	private void UpdateSideHover()
+	{
+		int found = -1;
+		Vector2 mp = new Vector2(Input.mousePosition.x, Input.mousePosition.y);
+		for (int i = 0; i < _sideRows.Count && i < _sideKeys.Count; i++)
+		{
+			Button btn = _sideRows[i];
+			if ((Object)(object)btn == (Object)null) continue;
+			if (RectTransformUtility.RectangleContainsScreenPoint(((Component)btn).GetComponent<RectTransform>(), mp, (Camera)null))
+			{
+				found = i;
+				break;
+			}
+		}
+		if (found == _sideSelIndex) found = -1;
+		_sideHoverIdx = found;
+	}
+
+	/// <summary>目录展开 / 收起时，行位置与滚动位置平滑归位，文字始终全不透明。</summary>
+	private void AnimateSideRows()
+	{
+		float dt = Time.unscaledDeltaTime;
+		float k = 1f - Mathf.Exp(-16f * dt);
+		if ((Object)(object)_sideContent != (Object)null && Mathf.Abs(_sideContentY - _sideScrollY) > 0.05f)
+		{
+			_sideContentY += (_sideScrollY - _sideContentY) * k;
+			_sideContent.anchoredPosition = new Vector2(0f, _sideContentY);
+		}
+		for (int i = 0; i < _sideRows.Count; i++)
+		{
+			Button btn = _sideRows[i];
+			if ((Object)(object)btn == (Object)null || i >= _sideRowTargetY.Count) continue;
+			RectTransform rt = ((Component)btn).GetComponent<RectTransform>();
+			Vector2 pos = rt.anchoredPosition;
+			float ty = _sideRowTargetY[i];
+			if (Mathf.Abs(pos.y - ty) > 0.05f)
+			{
+				rt.anchoredPosition = new Vector2(0f, pos.y + (ty - pos.y) * k);
+			}
+		}
+	}
+
+	/// <summary>悬浮下划线从中心向两边展开，离开时从两边向中心收缩。</summary>
+	private void AnimateSideHover()
+	{
+		if ((Object)(object)_sideHoverLine == (Object)null) return;
+		bool on = _sideHoverIdx >= 0 && _sideHoverIdx < _sideSelGeom.Count;
+		float targetW = 0f;
+		if (on)
+		{
+			Vector2 g = _sideSelGeom[_sideHoverIdx];
+			_sideHoverX = g.y;
+			_sideHoverY = -27f - _sideHoverIdx * 26f;
+			targetW = Mathf.Max(24f, g.x - 8f);
+		}
+		float k = 1f - Mathf.Exp(-20f * Time.unscaledDeltaTime);
+		_sideHoverW += (targetW - _sideHoverW) * k;
+		if (_sideHoverW < 0.2f) _sideHoverW = 0f;
+		_sideHoverLine.anchoredPosition = new Vector2(_sideHoverX, _sideHoverY);
+		_sideHoverLine.sizeDelta = new Vector2(Mathf.Max(0.01f, _sideHoverW), 1.5f);
+	}
+
+	/// <summary>分类窗口列表滚轮滚动。</summary>
+	private void OnPickWheel(float dy)
+	{
+		_pickScrollY -= dy * 40f;
+		float contentH = ((Object)(object)_pickScrollContent != (Object)null) ? _pickScrollContent.sizeDelta.y : 0f;
+		float viewH = ((Object)(object)_pickScrollView != (Object)null) ? _pickScrollView.sizeDelta.y : 0f;
+		_pickScrollY = Mathf.Clamp(_pickScrollY, 0f, Mathf.Max(0f, contentH - viewH));
+		if ((Object)(object)_pickScrollContent != (Object)null)
+		{
+			_pickScrollContent.anchoredPosition = new Vector2(0f, _pickScrollY);
 		}
 	}
 
 	private void OnSideWheel(float dy)
 	{
+		CloseContextMenu();
 		_sideScrollY -= dy * 60f;
 		float num = Mathf.Max(0f, _sideContentH - _sideViewH);
 		_sideScrollY = Mathf.Clamp(_sideScrollY, 0f, num);
+		_sideContentY = _sideScrollY;
 		if ((Object)(object)_sideContent != (Object)null)
 		{
 			_sideContent.anchoredPosition = new Vector2(0f, _sideScrollY);
@@ -7025,6 +7719,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	private void OnWheel(float dy)
 	{
+		CloseContextMenu();
 		float num = dy;
 		if (Mathf.Abs(num) < 0.9f)
 		{
@@ -7237,6 +7932,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	private void OnScrollBar(float t)
 	{
+		CloseContextMenu();
 		float num = Mathf.Max(0f, _contentH - _viewH);
 		_scrollY = Mathf.Clamp01(t) * num;
 		UpdateScrollAndCells();
@@ -7244,6 +7940,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	private void OnDrag(float dy)
 	{
+		CloseContextMenu();
 		_scrollY += dy;
 		UpdateScrollAndCells();
 	}
@@ -7322,7 +8019,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		cellClick.DoubleHandler = OnCellDoubleClick;
 		cellClick.RightHandler = OnCellRightClick;
 		CanvasGroup cg = ((Component)val).gameObject.AddComponent<CanvasGroup>();
-		cg.alpha = 0.50f;
+		cg.alpha = 0.35f;
 		_cellFade[idx] = -CellFadeDelay(idx);
 		return ((Component)val).gameObject;
 	}
@@ -7428,6 +8125,11 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	private void ShowContextMenu(int idx)
 	{
 		CloseContextMenu();
+		if (_menuAnim != null)
+		{
+			Object.Destroy((Object)(object)(_menuAnim.Root != null ? _menuAnim.Root : _menuAnim.Go));
+			_menuAnim = null;
+		}
 		if (idx < 0 || idx >= _view.Count)
 		{
 			return;
@@ -7615,7 +8317,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 				ShowCollPicker();
 			});
 		}
-		MenuAdd(list, list2, list3, L("删除"), ColDanger, (UnityAction)delegate
+		MenuAdd(list, list2, list3, L("删除"), ColAccent, (UnityAction)delegate
 		{
 			OnClickDelete();
 		});
@@ -7629,9 +8331,15 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		{
 			return;
 		}
+		if (_menuAnim != null)
+		{
+			Object.Destroy((Object)(object)(_menuAnim.Root != null ? _menuAnim.Root : _menuAnim.Go));
+			_menuAnim = null;
+		}
 		RectTransform val = NewRound("ContextMenu", (Transform)(object)_rootRect, width, 8f + 38f * (float)count, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
 		val.pivot = new Vector2(0f, 1f);
 		_menuGo = ((Component)val).gameObject;
+		_menuAnim = MakePopupAnim(_menuGo, null, null, false, 0.18f);
 		Vector2 val2 = default(Vector2);
 		val2 = new Vector2(Input.mousePosition.x, Input.mousePosition.y);
 		Vector2 val3 = default(Vector2);
@@ -7651,7 +8359,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			int num4 = i;
 			MenuItem(val, items[i], num3, (UnityAction)delegate
 			{
-				CloseContextMenu();
+				CloseContextMenuImmediate();
 				UnityAction unityAction = acts[num4];
 				if (unityAction != null)
 				{
@@ -7666,7 +8374,9 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	{
 		if ((Object)(object)_detailModalGo != (Object)null)
 		{
-			Object.Destroy((Object)(object)_detailModalGo);
+			GameObject card = _detailModalAnim != null && (Object)(object)_detailModalAnim.Go != (Object)null ? _detailModalAnim.Go : _detailModalGo;
+			Image backdrop = _detailModalAnim != null ? _detailModalAnim.Backdrop : null;
+			_detailModalAnim = MakePopupAnim(card, _detailModalGo, backdrop, true, 0.12f);
 			_detailModalGo = null;
 		}
 	}
@@ -7674,6 +8384,11 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	private void ShowDetailModal(int idx)
 	{
 		CloseDetailModal();
+		if (_detailModalAnim != null)
+		{
+			Object.Destroy((Object)(object)(_detailModalAnim.Root != null ? _detailModalAnim.Root : _detailModalAnim.Go));
+			_detailModalAnim = null;
+		}
 		CloseContextMenu();
 		if (idx < 0 || idx >= _view.Count)
 		{
@@ -7695,6 +8410,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		((UnityEvent)val4.onClick).AddListener(new UnityAction(CloseDetailModal));
 		_detailModalGo = val;
 		RectTransform val5 = NewCard("DetailCard", (Transform)(object)val2, 560f, 600f, 0f, 0f, UiTheme.Surface, RCard, true);
+		_detailModalAnim = MakePopupAnim(val5.parent.gameObject, val, val3, false, 0.14f);
 		NewLabel((Transform)(object)val5, L("卡片详情"), 200f, 24f, -259f + 100f, 272f, 16, ColText, (TextAnchor)3);
 		Button val6 = NewButton((Transform)(object)val5, "×", 30f, 30f, 243f, 272f, new UnityAction(CloseDetailModal));
 		PaintButton(val6, ColField, ColSub);
@@ -7759,7 +8475,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		RefreshView(keepPos: true);
 		if ((Object)(object)_pickGo != (Object)null)
 		{
-			ShowCollPicker();
+			ShowCollPicker(false);
 		}
 	}
 
@@ -7815,8 +8531,23 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	{
 		if ((Object)(object)_menuGo != (Object)null)
 		{
+			_menuAnim = MakePopupAnim(_menuGo, null, null, true, 0.14f);
+			_menuGo = null;
+		}
+	}
+
+	/// <summary>点击菜单项后立刻销毁菜单，不播收起动画，避免读取等操作时菜单残留在画面上。</summary>
+	private void CloseContextMenuImmediate()
+	{
+		if ((Object)(object)_menuGo != (Object)null)
+		{
 			Object.Destroy((Object)(object)_menuGo);
 			_menuGo = null;
+		}
+		if (_menuAnim != null)
+		{
+			Object.Destroy((Object)(object)(_menuAnim.Root != null ? _menuAnim.Root : _menuAnim.Go));
+			_menuAnim = null;
 		}
 	}
 
@@ -8310,7 +9041,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		return 0;
 	}
 
-	private void AddCollection(string name)
+	private void AddCollection(string name, bool select = true)
 	{
 		name = (name ?? "").Trim();
 		if (name.Length == 0)
@@ -8327,19 +9058,22 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		}
 		if (CollByName(name) != null)
 		{
-			_collFilter = name;
-			UpdateToggleVisuals();
-			RefreshView();
+			if (select)
+			{
+				_collFilter = name;
+				UpdateToggleVisuals();
+				RefreshView();
+			}
 			return;
 		}
 		Coll coll = new Coll();
 		coll.Name = name;
 		_colls.Add(coll);
 		SaveColls();
-		_collFilter = name;
+		if (select) _collFilter = name;
 		if ((Object)(object)_pickGo != (Object)null)
 		{
-			ShowCollPicker();
+			ShowCollPicker(false);
 		}
 		UpdateToggleVisuals();
 		RefreshView();
@@ -8369,7 +9103,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			SaveColls();
 			if ((Object)(object)_pickGo != (Object)null)
 			{
-				ShowCollPicker();
+				ShowCollPicker(false);
 			}
 			UpdateToggleVisuals();
 			RefreshView();
@@ -8389,7 +9123,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			SaveColls();
 			if ((Object)(object)_pickGo != (Object)null)
 			{
-				ShowCollPicker();
+				ShowCollPicker(false);
 			}
 			UpdateToggleVisuals();
 			RefreshView();
@@ -8451,7 +9185,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		RefreshView(keepPos: true);
 		if ((Object)(object)_pickGo != (Object)null)
 		{
-			ShowCollPicker();
+			ShowCollPicker(false);
 		}
 	}
 
@@ -8485,11 +9219,16 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		RefreshView(keepPos: true);
 		if ((Object)(object)_pickGo != (Object)null)
 		{
-			ShowCollPicker();
+			ShowCollPicker(false);
 		}
 	}
 
 	private void ShowCollPicker()
+	{
+		ShowCollPicker(true);
+	}
+
+	private void ShowCollPicker(bool animate)
 	{
 		if (_imEnabled)
 		{
@@ -8497,38 +9236,62 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			return;
 		}
 		bool wasOpen = (Object)(object)_pickGo != (Object)null;
-		CloseCollPicker();
-		List<Entry> list = SelEntries();
-		if (list.Count == 0)
+		if (_pickAnim != null)
 		{
-			return;
+			Object.Destroy((Object)(object)(_pickAnim.Root != null ? _pickAnim.Root : _pickAnim.Go));
+			_pickAnim = null;
 		}
+		List<Entry> list = SelEntries();
+		CloseCollPickerImmediate();
+		// 没有选中卡片也要照常构建窗口：新建 / 重命名 / 删除分类时 _selected 可能为空，
+		// 先销毁再 early-return 会把分类窗口整个弄丢。
 		if (!wasOpen)
 		{
 			_pickTarget = null;
 		}
 		int count = _colls.Count;
-		float num = 36f;
-		float num2 = 658f;
-		float numTop = 88f;
-		float numPad = 16f;
-		if (count > 0 && numTop + numPad + (float)count * num > num2)
-		{
-			num = Mathf.Max(22f, (num2 - numTop - numPad) / (float)count);
-		}
-		float num3 = numTop + numPad + (float)count * num;
-		RectTransform val = NewRound("CollPicker", (Transform)(object)_rootRect, 460f, num3, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
-		_pickGo = ((Component)val).gameObject;
-		_pickFrame = Time.frameCount;
-		string txt = ((list.Count > 1) ? (L("给选中的 ") + list.Count + L(" 张卡指定收藏夹")) : L("给这张卡指定收藏夹"));
-		Text val2 = NewLabel((Transform)(object)val, txt, 432f, 24f, 0f, num3 / 2f - 12f - 12f, 14, ColText, (TextAnchor)3);
-		if ((Object)(object)val2 != (Object)null)
-		{
-			((Object)val2).name = "PickHead";
-		}
-		float num4 = num3 / 2f - numTop - num / 2f;
+		float w = 600f;
+		float rowH = 38f;
+		float rowGap = 6f;
+		float contentH = count > 0 ? ((float)count * (rowH + rowGap) - rowGap) : 0f;
+		float viewH = Mathf.Min(400f, Mathf.Max(rowH + 4f, contentH));
+		float bodyH = Mathf.Max(270f, viewH + 46f);
+		float h = 72f + bodyH;
+		RectTransform val = NewCard("CollPicker", (Transform)(object)_rootRect, w, h, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
+		_pickGo = val.parent.gameObject;
+		_pickSuppressUntil = Time.unscaledTime + 0.20f;
+		if (animate) _pickAnim = MakePopupAnim(_pickGo, null, null, false, 0.16f);
+
+		// 标题栏：青绿竖条 + 标题 + 右上角关闭
+		NewRound("PickAccent", (Transform)(object)val, 3f, 18f, -w / 2f + 20f, h / 2f - 30f, ColAccent, 1, false);
+		string txt = L("指定分类项目") + (list.Count > 1 ? ("  " + list.Count + L(" 张")) : "");
+		Text val2 = NewLabel((Transform)(object)val, txt, 460f, 24f, -w / 2f + 34f + 230f, h / 2f - 30f, 15, ColText, (TextAnchor)3);
+		((Object)val2).name = "PickHead";
+		Button closeBtn = NewButton((Transform)(object)val, "×", 30f, 30f, w / 2f - 28f, h / 2f - 30f, new UnityAction(CloseCollPicker));
+		PaintButton(closeBtn, ColField, ColSub);
+		NewRect("PickSep", (Transform)(object)val, w - 28f, 1f, 0f, h / 2f - 56f, ColLine, raycast: false);
+
+		float bodyTop = h / 2f - 66f;
+		float bodyBottom = -h / 2f + 16f;
+		NewRect("PickVSep", (Transform)(object)val, 1f, bodyTop - bodyBottom, 138f, (bodyTop + bodyBottom) / 2f, ColLine, raycast: false);
+
+		// 左栏：可滚动分类列表（名称 / 数量，操作按钮全部在右栏）
+		RectTransform scrollView = NewRect("PickScrollView", (Transform)(object)val, 406f, viewH, -83f, bodyTop - viewH / 2f, new Color(0f, 0f, 0f, 0f), raycast: true);
+		((Component)scrollView).gameObject.AddComponent<RectMask2D>();
+		ScrollCatcher sc = ((Component)scrollView).gameObject.AddComponent<ScrollCatcher>();
+		sc.WheelHandler = OnPickWheel;
+		_pickScrollView = scrollView;
+		RectTransform scrollContent = NewRect("PickScrollContent", (Transform)(object)scrollView, 406f, Mathf.Max(contentH, 1f), 0f, 0f, new Color(0f, 0f, 0f, 0f), raycast: false);
+		scrollContent.anchorMin = new Vector2(0.5f, 1f);
+		scrollContent.anchorMax = new Vector2(0.5f, 1f);
+		scrollContent.pivot = new Vector2(0.5f, 1f);
+		if (animate) _pickScrollY = 0f;
+		_pickScrollY = Mathf.Clamp(_pickScrollY, 0f, Mathf.Max(0f, contentH - viewH));
+		scrollContent.anchoredPosition = new Vector2(0f, _pickScrollY);
+		_pickScrollContent = scrollContent;
 		for (int i = 0; i < _colls.Count; i++)
 		{
+			float rowY = 0f - (float)i * (rowH + rowGap);
 			Coll coll = _colls[i];
 			int num5 = 0;
 			for (int j = 0; j < list.Count; j++)
@@ -8539,88 +9302,104 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 				}
 			}
 			bool flag = string.Equals(_pickTarget ?? "", coll.Name, StringComparison.OrdinalIgnoreCase);
-			string txt2 = (flag ? "● " : "○ ") + Clip(coll.Name, 13) + L("     共 ") + coll.Paths.Count + L("  ·  已选 ") + num5 + "/" + list.Count;
 			string cn = coll.Name;
-			Button val3 = NewButton((Transform)(object)val, txt2, 300f, num - 4f, -62f, num4, (UnityAction)delegate
+			RectTransform rowBg = NewRound("RowBg_" + i, (Transform)(object)scrollContent, 406f, rowH, 0f, rowY, flag ? ColAccentSoft : ColField, RItem, false);
+			TopAnchor(rowBg);
+			RectTransform dotRt = NewLabel((Transform)(object)scrollContent, (flag ? "●" : "○"), 18f, 20f, -185f, rowY - 9f, 13, flag ? ColAccent : ColDim, (TextAnchor)4).rectTransform;
+			TopAnchor(dotRt);
+			Text nameTxt = NewLabel((Transform)(object)scrollContent, Clip(cn, 10), 150f, rowH, -94f, rowY, 12, flag ? ColAccent : ColText, (TextAnchor)3);
+			TopAnchor(nameTxt.rectTransform);
+			nameTxt.horizontalOverflow = (HorizontalWrapMode)1;
+			RectTransform infoRt = NewLabel((Transform)(object)scrollContent, string.Format(L("分类内 {0} 张 · 已含选中 {1}/{2}"), coll.Paths.Count, num5, list.Count), 180f, rowH, 103f, rowY, 10, ColSub, (TextAnchor)5).rectTransform;
+			TopAnchor(infoRt);
+			Button rowBtn = NewButton((Transform)(object)scrollContent, "", 406f, rowH, 0f, rowY, (UnityAction)delegate
 			{
 				_pickTarget = cn;
-				ShowCollPicker();
+				ShowCollPicker(false);
 			});
-			((Object)val3).name = "Coll_" + i;
-			Text component = ((Component)((Component)val3).transform.Find("Label")).GetComponent<Text>();
-			if ((Object)(object)component != (Object)null)
-			{
-				component.alignment = (TextAnchor)3;
-				component.fontSize = 12;
-				RectTransform component2 = ((Component)component).GetComponent<RectTransform>();
-				if ((Object)(object)component2 != (Object)null)
-				{
-					component2.sizeDelta = new Vector2(286f, num - 4f);
-					component2.anchoredPosition = Vector2.zero;
-				}
-				((Graphic)component).color = (Color)(flag ? Color.white : UiTheme.Text);
-			}
-			Image component3 = ((Component)val3).GetComponent<Image>();
-			if ((Object)(object)component3 != (Object)null)
-			{
-				((Graphic)component3).color = (Color)(flag ? ColAccent : ColField);
-			}
-			Button val4 = NewButton((Transform)(object)val, L("改"), 40f, num - 6f, 132f, num4, (UnityAction)delegate
-			{
-				ShowInput(L("重命名分类"), cn, delegate(string v)
-				{
-					RenameCollection(cn, v);
-				});
-			});
-			((Object)val4).name = "CollRename_" + i;
-			Button val5 = NewButton((Transform)(object)val, L("删"), 40f, num - 6f, 178f, num4, (UnityAction)delegate
-			{
-				DeleteCollection(cn);
-			});
-			((Object)val5).name = "CollDel_" + i;
-			Image component4 = ((Component)val5).GetComponent<Image>();
-			if ((Object)(object)component4 != (Object)null)
-			{
-				((Graphic)component4).color = new Color(0.42f, 0.22f, 0.24f, 1f);
-			}
-			num4 -= num;
+			((Object)rowBtn).name = "Coll_" + i;
+			TopAnchor(((Component)rowBtn).GetComponent<RectTransform>());
+			Image rowImg = ((Component)rowBtn).GetComponent<Image>();
+			if ((Object)(object)rowImg != (Object)null) ((Graphic)rowImg).color = new Color(0f, 0f, 0f, 0f);
 		}
-		float y = num3 / 2f - 61f;
+		bool toastOn = !string.IsNullOrEmpty(_pickToast) && Time.realtimeSinceStartup < _pickToastUntil;
+		Text hint = NewLabel((Transform)(object)val, toastOn ? _pickToast : L("先点选分类，再点加入 / 移除"), 406f, 18f, -83f, bodyBottom + 12f, 11, toastOn ? ColAccent : ColDim, (TextAnchor)4);
+		_pickToastLabel = hint;
+
+		// 右栏：加入 → 移出 → 创建 → 重命名 → 删除
+		float railX = 218f;
+		float railY = bodyTop - 22f;
 		bool has = !string.IsNullOrEmpty(_pickTarget) && CollByName(_pickTarget) != null;
+		string pickTarget = _pickTarget;
 		string txtAdd = (string.IsNullOrEmpty(_pickMoveFrom) ? L("加入") : L("移动"));
-		Button val6 = NewButton((Transform)(object)val, txtAdd, 88f, 34f, -148f, y, (UnityAction)delegate
+		Button val6 = NewButton((Transform)(object)val, txtAdd, 124f, 36f, railX, railY, (UnityAction)delegate
 		{
 			if (has)
 			{
 				if (!string.IsNullOrEmpty(_pickMoveFrom) && !string.Equals(_pickMoveFrom, _pickTarget, StringComparison.OrdinalIgnoreCase))
 				{
 					MoveToColl(_pickMoveFrom, _pickTarget);
+					SetPickToast(L("已加入分类：") + _pickTarget);
 				}
 				else
 				{
 					ApplyToColl(_pickTarget, add: true);
+					SetPickToast(L("已加入分类：") + _pickTarget);
 				}
 			}
 		});
 		((Object)val6).name = "CollAdd";
-		PaintButton(val6, has ? ColAccent : ColField, has ? Color.white : ColSub);
-		Button val7 = NewButton((Transform)(object)val, L("移除"), 88f, 34f, -52f, y, (UnityAction)delegate
+		PaintButton(val6, has ? ColAccent : ColField, has ? OnAccent : ColSub);
+		railY -= 44f;
+		Button val7 = NewButton((Transform)(object)val, L("移出"), 124f, 36f, railX, railY, (UnityAction)delegate
 		{
 			if (has)
 			{
 				ApplyToColl(_pickTarget, add: false);
+				SetPickToast(L("已移出分类：") + _pickTarget);
 			}
 		});
 		((Object)val7).name = "CollRemove";
-		PaintButton(val7, has ? ColAccent : ColField, has ? Color.white : ColSub);
-		NewButton((Transform)(object)val, L("新建分类"), 112f, 34f, 56f, y, (UnityAction)delegate
+		PaintButton(val7, has ? ColAccentSoft : ColField, has ? ColAccent : ColSub);
+		railY -= 44f;
+		Button newBtn = NewButton((Transform)(object)val, L("新建分类"), 124f, 36f, railX, railY, (UnityAction)delegate
 		{
 			ShowInput(L("新建分类"), "", delegate(string v)
 			{
-				AddCollection(v);
+				AddCollection(v, select: false);
+				SetPickToast(L("已创建分类：") + v);
 			});
 		});
-		NewButton((Transform)(object)val, L("关闭"), 72f, 34f, 156f, y, new UnityAction(CloseCollPicker));
+		PaintButton(newBtn, ColField, ColText);
+		railY -= 44f;
+		Button renameBtn = NewButton((Transform)(object)val, L("重命名"), 124f, 36f, railX, railY, (UnityAction)delegate
+		{
+			if (has)
+			{
+				ShowInput(L("重命名分类"), pickTarget, delegate(string v)
+				{
+					RenameCollection(pickTarget, v);
+					SetPickToast(L("已重命名分类：") + v);
+				});
+			}
+		});
+		PaintButton(renameBtn, has ? ColField : ColField, has ? ColText : ColDim);
+		railY -= 44f;
+		Button delBtn = NewButton((Transform)(object)val, L("删除"), 124f, 36f, railX, railY, (UnityAction)delegate
+		{
+			if (has)
+			{
+				string target = pickTarget;
+				ShowConfirm(L("确定删除分类「") + target + L("」？此操作不会删除分类内的场景卡。"), (UnityAction)delegate
+				{
+					DeleteCollection(target);
+					_pickTarget = null;
+					SetPickToast(L("已删除分类：") + target);
+					ShowCollPicker(false);
+				});
+			}
+		});
+		PaintButton(delBtn, has ? ColField : ColField, has ? ColAccent : ColDim);
 	}
 
 	private void CloseCollPicker()
@@ -8632,8 +9411,32 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		}
 		if ((Object)(object)_pickGo != (Object)null)
 		{
+			_pickAnim = MakePopupAnim(_pickGo, null, null, true, 0.12f);
+			_pickGo = null;
+		}
+	}
+
+	private void CloseCollPickerImmediate()
+	{
+		if ((Object)(object)_pickGo != (Object)null)
+		{
 			Object.Destroy((Object)(object)_pickGo);
 			_pickGo = null;
+		}
+		if (_pickAnim != null)
+		{
+			Object.Destroy((Object)(object)(_pickAnim.Root != null ? _pickAnim.Root : _pickAnim.Go));
+			_pickAnim = null;
+		}
+	}
+
+	private void SetPickToast(string msg)
+	{
+		_pickToast = msg;
+		_pickToastUntil = Time.realtimeSinceStartup + 2.5f;
+		if ((Object)(object)_pickToastLabel != (Object)null)
+		{
+			_pickToastLabel.text = msg;
 		}
 	}
 
@@ -8657,9 +9460,15 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			return;
 		}
 		CloseInput();
+		if (_inputAnim != null)
+		{
+			Object.Destroy((Object)(object)(_inputAnim.Root != null ? _inputAnim.Root : _inputAnim.Go));
+			_inputAnim = null;
+		}
 		_inputDone = false;
-		RectTransform val = NewRound("InputBox", (Transform)(object)_rootRect, 440f, 190f, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
-		_inputGo = ((Component)val).gameObject;
+		RectTransform val = NewCard("InputBox", (Transform)(object)_rootRect, 440f, 190f, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
+		_inputGo = val.parent.gameObject;
+		_inputAnim = MakePopupAnim(_inputGo, null, null, false, 0.14f);
 		NewLabel((Transform)(object)val, title, 412f, 24f, 0f, 72f, 14, ColText, (TextAnchor)3);
 		RectTransform val2 = NewRound("InputArea", (Transform)(object)val, 380f, 34f, 0f, 14f, ColLine, RItem, true);
 		Text val3 = NewLabel((Transform)(object)val2, "", 364f, 32f, 0f, 0f, 14, ColText, (TextAnchor)3);
@@ -8676,14 +9485,27 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		_inputField.lineType = InputField.LineType.SingleLine;
 		_inputField.characterLimit = 32;
 		_inputField.text = initial ?? "";
-		((UnityEvent<string>)(object)_inputField.onEndEdit).AddListener((UnityAction<string>)CommitInput);
+		// 只有回车或点「确定」才提交；点「取消」或点击其他区域失焦不执行回调，
+		// 否则 onEndEdit 会在取消 / 失焦时也触发一次提交（旧版 InputField 没有 onSubmit）。
+		((UnityEvent<string>)(object)_inputField.onEndEdit).AddListener((UnityAction<string>)delegate(string v)
+		{
+			if (Input.GetKey(KeyCode.Return) || Input.GetKey(KeyCode.KeypadEnter))
+			{
+				CommitInput(v);
+			}
+			else if (Input.GetKey(KeyCode.Escape))
+			{
+				_inputDone = true;
+				CloseInput();
+			}
+		});
 		NewButton((Transform)(object)val, L("取消"), 96f, 36f, -54f, -65f, (UnityAction)delegate
 		{
 			CloseInput();
 		});
 		_inputCb = onOk;
 		Button val5 = NewButton((Transform)(object)val, L("确定"), 96f, 36f, 54f, -65f, new UnityAction(CommitInputNow));
-		PaintButton(val5, ColAccent, Color.white);
+		PaintButton(val5, ColAccent, OnAccent);
 		((Selectable)_inputField).Select();
 		_inputField.ActivateInputField();
 	}
@@ -8727,14 +9549,17 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		}
 		if ((Object)(object)_inputGo != (Object)null)
 		{
-			Object.Destroy((Object)(object)_inputGo);
+			_inputAnim = MakePopupAnim(_inputGo, null, null, true, 0.10f);
 			_inputGo = null;
+			// 关闭输入框这一帧不允许同一点击再看成「点分类窗口外部」而把分类窗口一并关掉。
+			_pickSuppressUntil = Time.unscaledTime + 0.25f;
 		}
 	}
 
 	private Button AddBatchButton(Transform parent, string txt, float w, ref float x, float y, UnityAction onClick)
 	{
 		Button val = NewButton(parent, txt, w, 32f, x + w / 2f, y, onClick);
+		FitButtonText(val, w - 10f, 11, 9);
 		x += w + 8f;
 		_batchGo.Add(((Component)val).gameObject);
 		return val;
@@ -8967,8 +9792,9 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			Object.Destroy((Object)(object)_confirmGo);
 			_confirmGo = null;
 		}
-		RectTransform val = NewRound("Confirm", (Transform)(object)_rootRect, 460f, 240f, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
-		_confirmGo = ((Component)val).gameObject;
+		RectTransform val = NewCard("Confirm", (Transform)(object)_rootRect, 460f, 240f, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
+		_confirmGo = val.parent.gameObject;
+		_pickSuppressUntil = Time.unscaledTime + 0.25f;
 		NewLabel((Transform)(object)val, msg, 420f, 120f, 0f, 34f, 16, ColText, (TextAnchor)4);
 		NewButton((Transform)(object)val, L("取消"), 100f, 44f, -60f, -72f, (UnityAction)delegate
 		{
@@ -8981,7 +9807,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			_confirmGo = null;
 			yes.Invoke();
 		});
-		PaintButton(val2, ColDanger, Color.white);
+		PaintButton(val2, ColAccent, OnAccent);
 	}
 }
 

@@ -335,10 +335,6 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			if (!_xuaPatched && !_xuaGaveUp && !_xuaTried) PatchXUnity();
 			TryBuildOverwriteButton();
 
-		if (!ImTextEntryActive && _imHotkeyCfg != null && _imHotkeyCfg.Value.IsDown())
-		{
-			if (_imVisible) ImClose(); else ImOnNativePanelOpen();
-		}
 			if (_imNotice != null && Time.realtimeSinceStartup > _imNoticeUntil) _imNotice = null;
 			if (!_imVisible)
 			{
