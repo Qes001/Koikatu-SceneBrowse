@@ -173,6 +173,8 @@ namespace KK_SceneBrowser
 			{ "提示", "Notice" },
 			{ "导出数据成功", "Export succeeded" },
 			{ "导入数据成功", "Import succeeded" },
+			{ "叠加筛选：开（旧版）", "Stacked filter: On (legacy)" },
+			{ "叠加筛选：关（新版）", "Stacked filter: Off (new)" },
 			{ "备份文件：", "Backup file: " },
 			{ "已导出到：", "Exported to: " },
 			{ "已导入：设置 / 收藏 / 分类", "Imported: settings / favorites / collections" },

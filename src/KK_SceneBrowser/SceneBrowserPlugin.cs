@@ -280,6 +280,10 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	private GameObject _confirmGo;
 
+	private ConfigEntry<bool> _keepDoubleFilterCfg;
+
+	private Button _settingsDoubleFilterBtn;
+
 	private Button _langBtn;
 
 	private Button _settingsBtn;
@@ -943,6 +947,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			_ovConfirmCfg = ((BaseUnityPlugin)this).Config.Bind<bool>("Save", "Confirm before overwrite", true, "点「覆盖数据」时先弹出二次确认。可以在确认窗里用开关直接关掉（会写回本配置），也可以在这里手动改回");
 			_lightThemeCfg = ((BaseUnityPlugin)this).Config.Bind<bool>("UI", "Light theme", false, "界面改用白天（浅色）配色，适合在亮环境下看。标题栏「主题」按钮可随时切换");
 			_compatCfg = ((BaseUnityPlugin)this).Config.Bind<bool>("General", "Compatibility mode (no blocking)", false, "兼容模式：开启后不再拦截读取——不弹版本不匹配确认，版本筛选默认「全部」，行为与原生场景卡面板一致。适合多个整合包 / KK 与 KKS 混用的情况。标题栏「兼容模式」按钮可随时切换");
+			_keepDoubleFilterCfg = ((BaseUnityPlugin)this).Config.Bind<bool>("General", "Keep double filter on folder click", false, "开启后保留旧版行为：点击左侧作者/目录时继续叠加收藏/分类筛选；关闭时点击目录自动清除收藏/分类筛选（默认）");
 			_langCfg = ((BaseUnityPlugin)this).Config.Bind<string>("UI", "Language", "zh", new ConfigDescription("界面语言：zh=中文，en=English（右上角按钮可随时切换）", (AcceptableValueBase)(object)new AcceptableValueList<string>(new string[2] { "zh", "en" }), new object[0]));
 			UiLang.Set(_langCfg.Value);
 			RefreshLangArrays();
@@ -3378,19 +3383,19 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		}
 		_verMode = (flag ? 0 : (_isKks ? 1 : 2));
 		Log.LogInfo((object)("compat mode: " + (flag ? "on (no blocking)" : "off")));
-		PaintCompatToggle(btn);
+		PaintCompatToggle(btn, ((Object)(object)btn == (Object)(object)_settingsCompatBtn) ? 178f : 66f);
 		UpdateToggleVisuals();
 		RefreshView();
 	}
 
-	private void PaintCompatToggle(Button btn)
+	private void PaintCompatToggle(Button btn, float maxTextW = 66f)
 	{
 		if ((Object)(object)btn == (Object)null)
 		{
 			return;
 		}
 		bool flag = CompatOn();
-		PaintPill(btn, flag, flag ? L("兼容模式：开") : L("兼容模式：关"));
+		PaintPill(btn, flag, flag ? L("兼容模式：开") : L("兼容模式：关"), maxTextW);
 	}
 
 	/// <summary>KK 只能读 1.0.x 卡，KKS 两种都能读；不匹配时二次确认，确认后照常读取。兼容模式下不拦截。</summary>
@@ -3425,10 +3430,10 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		{
 			_ovConfirmCfg.Value = !_ovConfirmCfg.Value;
 		}
-		PaintOverwriteConfirmToggle(btn, true);
+		PaintOverwriteConfirmToggle(btn, true, ((Object)(object)btn == (Object)(object)_settingsOvBtn) ? 178f : 66f);
 	}
 
-	private void PaintOverwriteConfirmToggle(Button btn, bool compact)
+	private void PaintOverwriteConfirmToggle(Button btn, bool compact, float maxTextW = 66f)
 	{
 		if ((Object)(object)btn == (Object)null)
 		{
@@ -3437,7 +3442,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		bool flag = _ovConfirmCfg == null || _ovConfirmCfg.Value;
 		if (compact)
 		{
-			PaintPill(btn, flag, flag ? L("覆盖确认：开") : L("覆盖确认：关"));
+			PaintPill(btn, flag, flag ? L("覆盖确认：开") : L("覆盖确认：关"), maxTextW);
 			return;
 		}
 		Text val = ButtonLabel(btn);
@@ -3613,6 +3618,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			lines.Add("cols=" + _colCount);
 			lines.Add("recursive=" + ((_recursive == null) ? true : _recursive.Value));
 			lines.Add("saveauthor=" + ((_saveToAuthor == null) ? true : _saveToAuthor.Value));
+			lines.Add("doublefilter=" + ((_keepDoubleFilterCfg == null) ? false : _keepDoubleFilterCfg.Value));
 			lines.Add("#favs");
 			string[] favs = new string[_favs.Count];
 			_favs.CopyTo(favs);
@@ -3657,6 +3663,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			int? cols = null;
 			bool? recursive = null;
 			bool? saveauthor = null;
+			bool? doublefilter = null;
 			List<string> favs = new List<string>();
 			Coll curColl = null;
 			List<Coll> colls = new List<Coll>();
@@ -3685,6 +3692,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 					else if (k == "cols") { int n; if (int.TryParse(v, out n)) cols = Mathf.Clamp(n, 4, 10); }
 					else if (k == "recursive") recursive = v == "true";
 					else if (k == "saveauthor") saveauthor = v == "true";
+					else if (k == "doublefilter") doublefilter = v == "true";
 				}
 				else if (section == "#favs")
 				{
@@ -3735,6 +3743,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			}
 			if (recursive.HasValue && _recursive != null) _recursive.Value = recursive.Value;
 			if (saveauthor.HasValue && _saveToAuthor != null) _saveToAuthor.Value = saveauthor.Value;
+			if (doublefilter.HasValue && _keepDoubleFilterCfg != null) _keepDoubleFilterCfg.Value = doublefilter.Value;
 			if (favs.Count > 0 || colls.Count > 0)
 			{
 				_favs.Clear();
@@ -3744,8 +3753,9 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 				_colls.AddRange(colls);
 				SaveColls();
 			}
-			PaintCompatToggle(_settingsCompatBtn);
-			PaintOverwriteConfirmToggle(_settingsOvBtn, true);
+			PaintCompatToggle(_settingsCompatBtn, 178f);
+			PaintOverwriteConfirmToggle(_settingsOvBtn, true, 178f);
+			PaintDoubleFilterToggle(_settingsDoubleFilterBtn, 178f);
 			PaintThemeToggle(_themeBtn);
 			PaintLangToggle(_langBtn);
 			UpdateToggleVisuals();
@@ -3763,7 +3773,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	private void ShowSettings()
 	{
 		float w = 520f;
-		float h = 290f;
+		float h = 280f;
 		RectTransform inner = NewCard("SettingsCard", (Transform)(object)_rootRect, w, h, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
 		_settingsGo = inner.parent.gameObject;
 		_settingsAnim = MakePopupAnim(_settingsGo, null, null, false, 0.16f);
@@ -3774,30 +3784,40 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		PaintButton(closeBtn, ColField, ColSub);
 		NewRect("SetSep", (Transform)(object)inner, w - 28f, 1f, 0f, h / 2f - 52f, ColLine, raycast: false);
 		NewLabel((Transform)(object)inner, L("功能开关"), w - 56f, 18f, -20f, h / 2f - 70f, 12, ColDim, (TextAnchor)3);
-		_settingsCompatBtn = NewButton((Transform)(object)inner, "", 150f, 28f, -w / 2f + 92f, h / 2f - 100f, (UnityAction)delegate
+		_settingsCompatBtn = NewButton((Transform)(object)inner, "", 200f, 28f, -110f, h / 2f - 100f, (UnityAction)delegate
 		{
 			ToggleCompat(_settingsCompatBtn);
 		});
 		((Object)_settingsCompatBtn).name = "Set_CompatMode";
-		PaintCompatToggle(_settingsCompatBtn);
-		_settingsOvBtn = NewButton((Transform)(object)inner, "", 150f, 28f, -w / 2f + 92f, h / 2f - 132f, (UnityAction)delegate
+		PaintCompatToggle(_settingsCompatBtn, 178f);
+		FitButtonText(_settingsCompatBtn, 178f, 11, 9);
+		_settingsOvBtn = NewButton((Transform)(object)inner, "", 200f, 28f, 110f, h / 2f - 100f, (UnityAction)delegate
 		{
 			ToggleOverwriteConfirm(_settingsOvBtn);
 		});
 		((Object)_settingsOvBtn).name = "Set_OverwriteConfirm";
-		PaintOverwriteConfirmToggle(_settingsOvBtn, true);
-		Button refreshBtn = NewButton((Transform)(object)inner, L("更新索引"), 150f, 28f, -w / 2f + 92f, h / 2f - 164f, new UnityAction(OnClickRefreshIndex));
+		PaintOverwriteConfirmToggle(_settingsOvBtn, true, 178f);
+		FitButtonText(_settingsOvBtn, 178f, 11, 9);
+		_settingsDoubleFilterBtn = NewButton((Transform)(object)inner, "", 200f, 28f, -110f, h / 2f - 136f, (UnityAction)delegate
+		{
+			ToggleDoubleFilter(_settingsDoubleFilterBtn);
+		});
+		((Object)_settingsDoubleFilterBtn).name = "Set_DoubleFilter";
+		PaintDoubleFilterToggle(_settingsDoubleFilterBtn, 178f);
+		FitButtonText(_settingsDoubleFilterBtn, 178f, 11, 9);
+		Button refreshBtn = NewButton((Transform)(object)inner, L("更新索引"), 200f, 28f, 110f, h / 2f - 136f, new UnityAction(OnClickRefreshIndex));
 		((Object)refreshBtn).name = "Set_RefreshIndex";
 		PaintButton(refreshBtn, ColAccentSoft, ColAccent);
-		NewRect("SetSep2", (Transform)(object)inner, w - 28f, 1f, 0f, h / 2f - 186f, ColLine, raycast: false);
-		NewLabel((Transform)(object)inner, L("数据备份"), w - 56f, 18f, -20f, h / 2f - 204f, 12, ColDim, (TextAnchor)3);
-		Button exportBtn = NewButton((Transform)(object)inner, L("导出数据"), 120f, 30f, -w / 2f + 76f, h / 2f - 238f, new UnityAction(ExportData));
+		FitButtonText(refreshBtn, 178f, 11, 9);
+		NewRect("SetSep2", (Transform)(object)inner, w - 28f, 1f, 0f, h / 2f - 162f, ColLine, raycast: false);
+		NewLabel((Transform)(object)inner, L("数据备份"), w - 56f, 18f, -20f, h / 2f - 180f, 12, ColDim, (TextAnchor)3);
+		Button exportBtn = NewButton((Transform)(object)inner, L("导出数据"), 120f, 30f, -w / 2f + 76f, h / 2f - 214f, new UnityAction(ExportData));
 		((Object)exportBtn).name = "Set_Export";
 		PaintButton(exportBtn, ColAccent, OnAccent);
-		Button importBtn = NewButton((Transform)(object)inner, L("导入数据"), 120f, 30f, -w / 2f + 212f, h / 2f - 238f, new UnityAction(ImportData));
+		Button importBtn = NewButton((Transform)(object)inner, L("导入数据"), 120f, 30f, -w / 2f + 212f, h / 2f - 214f, new UnityAction(ImportData));
 		((Object)importBtn).name = "Set_Import";
 		PaintButton(importBtn, ColField, ColText);
-		Button folderBtn = NewButton((Transform)(object)inner, L("打开目录"), 120f, 30f, -w / 2f + 370f, h / 2f - 238f, new UnityAction(OpenBackupFolder));
+		Button folderBtn = NewButton((Transform)(object)inner, L("打开目录"), 120f, 30f, -w / 2f + 370f, h / 2f - 214f, new UnityAction(OpenBackupFolder));
 		((Object)folderBtn).name = "Set_OpenFolder";
 		PaintButton(folderBtn, ColField, ColSub);
 		string bf = BackupFile();
@@ -3829,6 +3849,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			_settingsGo = null;
 			_settingsCompatBtn = null;
 			_settingsOvBtn = null;
+			_settingsDoubleFilterBtn = null;
 		}
 	}
 
@@ -3866,6 +3887,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		_settingsAnim = null;
 		_settingsCompatBtn = null;
 		_settingsOvBtn = null;
+		_settingsDoubleFilterBtn = null;
 		_settingsBtn = null;
 		_pickScrollView = null;
 		_pickScrollContent = null;
@@ -5697,7 +5719,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	}
 
 	/// <summary>顶部胶囊开关统一外观：开启用青绿强调底 + 深色字，关闭用深灰底 + 灰字，左侧圆点示状态。</summary>
-	private void PaintPill(Button btn, bool on, string text)
+	private void PaintPill(Button btn, bool on, string text, float maxTextW = 66f)
 	{
 		if ((Object)(object)btn == (Object)null) return;
 		Text lbl = ButtonLabel(btn);
@@ -5712,7 +5734,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			((Graphic)dot).color = (on ? new Color(0.04f, 0.13f, 0.13f, 1f) : ColDim);
 		}
 		PaintButton(btn, on ? ColAccent : ColField, on ? new Color(0.04f, 0.13f, 0.13f, 1f) : ColSub);
-		FitButtonText(btn, 66f, 11, 9);
+		FitButtonText(btn, maxTextW, 11, 9);
 	}
 
 	private static void PaintButton(Button btn, Color bg, Color fg)
@@ -6357,6 +6379,49 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		CloseDrop();
 		UpdateToggleVisuals();
 		RefreshView();
+	}
+
+	/// <summary>点击左侧作者 / 目录时：默认清掉收藏 / 分类筛选避免双重筛选空列表；设置开启「叠加筛选」则保留旧行为。</summary>
+	private void ClearGlobalFiltersOnFolderPick()
+	{
+		if (_keepDoubleFilterCfg != null && _keepDoubleFilterCfg.Value)
+		{
+			return;
+		}
+		bool changed = false;
+		if (_chip == 1 || _chip == 2)
+		{
+			_chip = 0;
+			changed = true;
+		}
+		if (!string.IsNullOrEmpty(_collFilter))
+		{
+			_collFilter = null;
+			changed = true;
+		}
+		if (changed)
+		{
+			UpdateToggleVisuals();
+		}
+	}
+
+	private void PaintDoubleFilterToggle(Button btn, float maxTextW = 66f)
+	{
+		if ((Object)(object)btn == (Object)null)
+		{
+			return;
+		}
+		bool on = _keepDoubleFilterCfg != null && _keepDoubleFilterCfg.Value;
+		PaintPill(btn, on, on ? L("叠加筛选：开（旧版）") : L("叠加筛选：关（新版）"), maxTextW);
+	}
+
+	private void ToggleDoubleFilter(Button btn)
+	{
+		if (_keepDoubleFilterCfg != null)
+		{
+			_keepDoubleFilterCfg.Value = !_keepDoubleFilterCfg.Value;
+		}
+		PaintDoubleFilterToggle(btn, ((Object)(object)btn == (Object)(object)_settingsDoubleFilterBtn) ? 178f : 66f);
 	}
 
 	/// <summary>收藏 / 最近 / 分类这类全局集合不该被当前作者目录限制，切换时清掉目录筛选。</summary>
@@ -7338,6 +7403,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	private void PickAuthor(string name)
 	{
+		ClearGlobalFiltersOnFolderPick();
 		_author = name;
 		_sub = null;
 		if (_expanded.Add(AuthorKey(name)))
@@ -7353,6 +7419,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	private void PickAuthorToggle(string name)
 	{
+		ClearGlobalFiltersOnFolderPick();
 		_author = name;
 		_sub = null;
 		string item = AuthorKey(name);
@@ -7366,6 +7433,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	private void PickNodeToggle(string author, string path)
 	{
+		ClearGlobalFiltersOnFolderPick();
 		_author = author;
 		_sub = path;
 		string item = NodeKey(author, path);
@@ -7379,6 +7447,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	private void PickNode(string author, string path)
 	{
+		ClearGlobalFiltersOnFolderPick();
 		_author = author;
 		_sub = path;
 		if (_expanded.Add(AuthorKey(author)))

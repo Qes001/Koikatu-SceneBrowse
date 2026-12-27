@@ -11,7 +11,7 @@ A scene card browser for Koikatsu (CharaStudio) / Koikatsu Sunshine. It replaces
 - **Header (two rows)**: Top row has the title `SD Scene Browser v1.4`, index status (`Indexed N cards`), and the `×` close button. Bottom row has the current path/folder stats on the left and four buttons on the right — `Lang`, `Theme`, `Settings`, `Help` — right-aligned with the close button.
 - **Help window**: Opened by the `Help` button; lists usage and important notes (recommended on first use).
 - **Settings window**:
-  - Toggles: `Compat mode`, `Overwrite confirm`, `Refresh index`
+  - Toggles: `Compat mode`, `Overwrite confirm`, `Stacked filter` (On = legacy behavior: clicking a folder keeps Favorite/Collection filters; Off = new behavior: clicking a folder clears them), `Refresh index`
   - Data backup: `Export`, `Import`, `Open Folder` (opens `BepInEx\config`)
 - **Filter bar**: Top row has the search box (name/author mode + clear button) and thumbnail column slider (4–10 columns) on the left, sort key, sort direction, and batch buttons (`Select All / Page All / Cancel`) on the right. Bottom row has filter chips (All / ★Favorite / Recent / Version / Size / Duration / Collection).
 - **Left panel**: Author / folder tree, expandable, with card counts at row ends. Hover shows a teal underline; active item is highlighted in teal. **Double-click a folder row to open it in Explorer.**
@@ -110,6 +110,7 @@ Plain text files under `BepInEx\config\`; delete to reset:
 | `General / Enabled` | true | Master switch |
 | `General / Recursive scan` | true | Recursive scan |
 | `General / Compatibility mode (no blocking)` | false | Compat mode (synced with Settings window) |
+| `General / Keep double filter on folder click` | false | Stacked filter: On = legacy behavior (clicking a folder keeps Favorite/Collection filters), Off = new behavior (clears them) |
 | `Performance / Thumbnail budget per frame (ms)` | 6 | Per-frame thumbnail decoding budget |
 | `UI / Grid columns` | 4 | Cards per row (4–10) |
 | `UI / Hide BrowserFolders bottom menu` | true | Hide BrowserFolders bottom bar while panel is open |
@@ -160,6 +161,7 @@ tools\build.ps1           Compile + optional deploy
 - Added a Settings window housing compat mode, overwrite confirm, and refresh index, plus export/import backup of settings + favorites + collections and an Open Folder button
 - Collection window redesigned as a scrollable left category list + vertical right action rail; distinguishes `Remove from` (remove card from collection) from `Delete` (delete the whole collection, with confirmation); creating a collection no longer jumps to an empty view; actions show instant feedback
 - Popups gained borders and scale animations; menu clicks destroy menus immediately; category/rename/delete no longer accidentally close the window
+- Added `Stacked filter` toggle (off by default): clicking an author/folder in the left tree clears Favorite/Collection filters to avoid double-filtered empty lists; turn it on to restore legacy behavior
 - Fixed multiple text overflow, misalignment, and English button clipping issues
 
 **v1.3.2 / v1.3.1 / v1.3 / v1.2 / v1.1**
