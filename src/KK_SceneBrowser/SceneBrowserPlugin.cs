@@ -21,7 +21,7 @@ using UnityEngine.UI;
 
 namespace KK_SceneBrowser;
 
-[BepInPlugin("kk.scene.browser", "KK Scene Browser", "1.3.2")]
+[BepInPlugin("kk.scene.browser", "KK Scene Browser", "1.4")]
 [BepInProcess("CharaStudio.exe")]
 [DefaultExecutionOrder(10000)]
 public partial class SceneBrowserPlugin : BaseUnityPlugin
