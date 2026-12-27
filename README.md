@@ -1,6 +1,6 @@
 <h1 align="center">SD卡管理器</h1>
 
-<p align="center">SD Scene Browser v1.4 · [English](README.en.md)</p>
+<p align="center">SD Scene Browser v1.4 · <a href="README.en.md">English</a></p>
 
 Koikatsu（CharaStudio）/ Koikatsu Sunshine 场景卡浏览器。用自绘的卡片网格替换「设置 → 读取数据 → 场景卡」原生面板，支持递归扫描、作者目录树、搜索、排序筛选、收藏、自定义分类与数据备份，界面支持中英文和白天/夜晚双主题。
 

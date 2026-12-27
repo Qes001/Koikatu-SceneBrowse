@@ -1,6 +1,6 @@
 <h1 align="center">SD Scene Browser</h1>
 
-<p align="center">v1.4 · [中文](README.md)</p>
+<p align="center">v1.4 · <a href="README.md">中文</a></p>
 
 A scene card browser for Koikatsu (CharaStudio) / Koikatsu Sunshine. It replaces the native "Settings → Load Data → Scene Cards" panel with a custom card grid, adding recursive scanning, an author/folder tree, search, sorting and filters, favorites, custom collections, and data backup. The UI supports Chinese/English and Dark/Light themes.
 
