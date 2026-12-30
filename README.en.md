@@ -1,6 +1,6 @@
 <h1 align="center">SD Scene Browser</h1>
 
-<p align="center">v1.4 · <a href="README.md">中文</a></p>
+<p align="center">v1.4.1 · <a href="README.md">中文</a></p>
 
 A scene card browser for Koikatsu (CharaStudio) / Koikatsu Sunshine. It replaces the native "Settings → Load Data → Scene Cards" panel with a custom card grid, adding recursive scanning, an author/folder tree, search, sorting and filters, favorites, custom collections, and data backup. The UI supports Chinese/English and Dark/Light themes.
 
@@ -8,7 +8,7 @@ A scene card browser for Koikatsu (CharaStudio) / Koikatsu Sunshine. It replaces
 
 ## Interface
 
-- **Header (two rows)**: Top row has the title `SD Scene Browser v1.4`, index status (`Indexed N cards`), and the `×` close button. Bottom row has the current path/folder stats on the left and four buttons on the right — `Lang`, `Theme`, `Settings`, `Help` — right-aligned with the close button.
+- **Header (two rows)**: Top row has the title `SD Scene Browser v1.4.1`, index status (`Indexed N cards`), and the `×` close button. Bottom row has the current path/folder stats on the left and four buttons on the right — `Lang`, `Theme`, `Settings`, `Help` — right-aligned with the close button.
 - **Help window**: Opened by the `Help` button; lists usage and important notes (recommended on first use).
 - **Settings window**:
   - Toggles: `Compat mode`, `Overwrite confirm`, `Stacked filter` (On = legacy behavior: clicking a folder keeps Favorite/Collection filters; Off = new behavior: clicking a folder clears them), `Refresh index`
@@ -144,6 +144,10 @@ tools\build.ps1           Compile + optional deploy
 
 `_tools\roslyn\` (csc.exe), `_decompiled\` (local decompilation reference), and `out\` build artifacts are not committed. Place Roslyn under `_tools\roslyn\` before building, or use a .NET SDK csc.
 
+## Theme Plugin API
+
+Install a separate theme plugin DLL to choose a theme group in Settings (`Default`, `Endfield`, etc.); groups with multiple palettes expose a `Palette ▾` dropdown. Third-party theme development is documented in [THEME_API.md](docs/THEME_API.md), with a reference implementation in `src/KK_SceneBrowser.EndfieldTheme`.
+
 ## Known Limitations
 
 - Loads only inside `CharaStudio.exe`
@@ -154,6 +158,14 @@ tools\build.ps1           Compile + optional deploy
 - Plugin UI text is skipped when XUnity.AutoTranslator is present
 
 ## Changelog
+
+**v1.4.1**
+- Added public theme extension API `ThemeApi` (see [THEME_API.md](docs/THEME_API.md)) and a separate `KK_SceneBrowser.EndfieldTheme.dll`: the default theme stays unchanged; install the theme DLL to switch theme groups in Settings, with a dropdown for `Signal Yellow / Industrial Gold / Warm Orange`
+- Endfield theme also ports UI components: engineering grid, top signal strip and ruler, hatched loading bar with segmented meter, preview corner brackets, and button hover wipe
+- Settings toggles rearranged into a 2×2 grid with fixed English text clipping; theme switching refreshes in place without closing Settings
+- Header day/night toggle disabled for non-default themes (light/dark comes from the theme's own palettes); dark text used on bright accent backgrounds
+- Fixed leftover dot from side-tree hover underline and hover color not following the active theme
+- Synced BepInEx metadata and internal version to 1.4.1
 
 **v1.4**
 - Header reworked into two rows: title/index status/close on top; path and `Lang / Theme / Settings / Help` buttons below, right-aligned with the close button

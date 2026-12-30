@@ -37,10 +37,38 @@ namespace KK_SceneBrowser
 		/// <summary>当前是否白天模式。</summary>
 		public static bool Light { get; private set; }
 
+		/// <summary>按钮主色上的文字色。</summary>
+		public static Color OnAccent = new Color(0.04f, 0.13f, 0.13f, 1f);
+
+		/// <summary>外部主题插件是否已接管色板。</summary>
+		public static bool CustomActive;
+
+		public static bool CustomLight;
+
+		/// <summary>是否使用切角（Endfield 风格）卡片贴图。</summary>
+		public static bool CutCorner;
+
+		/// <summary>是否启用 Endfield 装饰组件（工程网格、顶沿信号条、标尺、斜纹等待条、预览角标、悬停擦除）。</summary>
+		public static bool EndfieldDecor;
+
+		private static ThemeApi.Palette _customDark;
+
+		private static ThemeApi.Palette _customLight;
+
+		public static int RadiusPanel = 16;
+		public static int RadiusCard = 12;
+		public static int RadiusItem = 9;
+		public static int RadiusChip = 8;
+
 		/// <summary>切换深浅色板。已创建的 UI 需要按新色重建才能生效。</summary>
 		public static void SetLight(bool light)
 		{
 			Light = light;
+			if (CustomActive)
+			{
+				ApplyCustom(light ? _customLight : _customDark);
+				return;
+			}
 			if (light)
 			{
 				Window = new Color32(0xE9, 0xEE, 0xF4, 0xFC);
@@ -88,16 +116,68 @@ namespace KK_SceneBrowser
 			ThumbBg = new Color32(0x0F, 0x12, 0x17, 0xFF);
 		}
 
+		/// <summary>由外部主题插件（ThemeApi）调用：注册深/浅两套自定义色板。</summary>
+		internal static void SetCustom(ThemeApi.Palette dark, ThemeApi.Palette light, bool startLight, bool cutCorner, bool decor)
+		{
+			_customDark = dark;
+			_customLight = light;
+			CustomActive = true;
+			CustomLight = startLight;
+			CutCorner = cutCorner;
+			EndfieldDecor = decor;
+			Light = startLight;
+			ApplyCustom(startLight ? light : dark);
+			Cache.Clear();
+		}
+
+		internal static void ClearCustom()
+		{
+			CustomActive = false;
+			CustomLight = false;
+			CutCorner = false;
+			EndfieldDecor = false;
+			RadiusPanel = 16;
+			RadiusCard = 12;
+			RadiusItem = 9;
+			RadiusChip = 8;
+			Cache.Clear();
+			SetLight(false);
+		}
+
+		private static void ApplyCustom(ThemeApi.Palette p)
+		{
+			Window = p.Window;
+			Page = p.Page;
+			Surface = p.Surface;
+			Sunken = p.Sunken;
+			SurfaceAlt = p.SurfaceAlt;
+			Field = p.Field;
+			Hover = p.Hover;
+			Border = p.Border;
+			BorderSoft = p.BorderSoft;
+			Text = p.Text;
+			TextSub = p.TextSub;
+			TextDim = p.TextDim;
+			Accent = p.Accent;
+			AccentSoft = p.AccentSoft;
+			AccentLine = p.AccentLine;
+			Green = p.Green;
+			GreenSoft = p.GreenSoft;
+			Gold = p.Gold;
+			Danger = p.Danger;
+			ThumbBg = p.ThumbBg;
+			OnAccent = p.OnAccent;
+			RadiusPanel = p.RadiusPanel;
+			RadiusCard = p.RadiusCard;
+			RadiusItem = p.RadiusItem;
+			RadiusChip = p.RadiusChip;
+		}
+
 		/// <summary>静态初始化时先按夜晚配色准备一套默认值。</summary>
 		static UiTheme()
 		{
 			SetLight(false);
 		}
-
-		public const int RadiusPanel = 16;
-		public const int RadiusCard = 12;
-		public const int RadiusItem = 9;
-		public const int RadiusChip = 8;
 
 		private static readonly Dictionary<int, Sprite> Cache = new Dictionary<int, Sprite>();
 
@@ -108,13 +188,15 @@ namespace KK_SceneBrowser
 			{
 				radius = 1;
 			}
+			bool cut = CustomActive && CutCorner && radius >= 4;
+			int key = cut ? -(radius + 1000) : radius;
 			Sprite cached;
-			if (Cache.TryGetValue(radius, out cached) && (Object)(object)cached != (Object)null)
+			if (Cache.TryGetValue(key, out cached) && (Object)(object)cached != (Object)null)
 			{
 				return cached;
 			}
-			int border = radius + 1;
-			int size = radius * 2 + 6;
+			int border = cut ? 12 : radius + 1;
+			int size = cut ? 32 : radius * 2 + 6;
 			Texture2D tex = new Texture2D(size, size, TextureFormat.ARGB32, false);
 			tex.wrapMode = TextureWrapMode.Clamp;
 			tex.filterMode = FilterMode.Bilinear;
@@ -126,20 +208,31 @@ namespace KK_SceneBrowser
 			{
 				for (int x = 0; x < size; x++)
 				{
-					float dx = Mathf.Abs(x + 0.5f - half) - (inner - r);
-					float dy = Mathf.Abs(y + 0.5f - half) - (inner - r);
-					float ax = Mathf.Max(dx, 0f);
-					float ay = Mathf.Max(dy, 0f);
-					float dist = Mathf.Sqrt(ax * ax + ay * ay) + Mathf.Min(Mathf.Max(dx, dy), 0f) - r;
-					float a = Mathf.Clamp01(0.5f - dist);
+					float a;
+					if (cut)
+					{
+						// 直角 + 右下 6~8px 切角（Endfield 风格）：x - y <= size - chamfer 为内部
+						float chamfer = 7f;
+						float d = (x + 0.5f) - (y + 0.5f) - (size - chamfer);
+						a = Mathf.Clamp01(0.5f - d * 0.7f);
+					}
+					else
+					{
+						float dx = Mathf.Abs(x + 0.5f - half) - (inner - r);
+						float dy = Mathf.Abs(y + 0.5f - half) - (inner - r);
+						float ax = Mathf.Max(dx, 0f);
+						float ay = Mathf.Max(dy, 0f);
+						float dist = Mathf.Sqrt(ax * ax + ay * ay) + Mathf.Min(Mathf.Max(dx, dy), 0f) - r;
+						a = Mathf.Clamp01(0.5f - dist);
+					}
 					buf[y * size + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(a * 255f));
 				}
 			}
 			tex.SetPixels32(buf);
 			tex.Apply();
 			Sprite sp = Sprite.Create(tex, new Rect(0f, 0f, size, size), new Vector2(0.5f, 0.5f), 100f, 0u, SpriteMeshType.FullRect, new Vector4(border, border, border, border));
-			sp.name = "kk_round_" + radius;
-			Cache[radius] = sp;
+			sp.name = cut ? ("kk_cut_" + radius) : ("kk_round_" + radius);
+			Cache[key] = sp;
 			return sp;
 		}
 

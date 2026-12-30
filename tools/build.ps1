@@ -38,7 +38,8 @@ if ($LASTEXITCODE -ne 0) { throw "compile failed ($LASTEXITCODE)" }
 Write-Host "OK -> $out"
 
 if ($Deploy) {
-    $plugins = Join-Path $GameRoot 'BepInEx\plugins'
+    $plugins = Join-Path (Join-Path $GameRoot 'BepInEx\plugins') 'KK_SceneBrowser'
+    New-Item -ItemType Directory -Force -Path $plugins | Out-Null
     $target = Join-Path $plugins 'KK_SceneBrowser.dll'
     if (Test-Path $target) {
         $bak = "$target.bak_" + (Get-Date -Format 'yyyyMMdd_HHmmss')

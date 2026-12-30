@@ -21,7 +21,7 @@ using UnityEngine.UI;
 
 namespace KK_SceneBrowser;
 
-[BepInPlugin("kk.scene.browser", "KK Scene Browser", "1.4")]
+[BepInPlugin("kk.scene.browser", "KK Scene Browser", "1.4.1")]
 [BepInProcess("CharaStudio.exe")]
 [DefaultExecutionOrder(10000)]
 public partial class SceneBrowserPlugin : BaseUnityPlugin
@@ -143,7 +143,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	public const string Name = "KK Scene Browser";
 
-	public const string Version = "1.4";
+	public const string Version = "1.4.1";
 
 	internal const string XUnityIgnore = "\u180e";
 
@@ -155,7 +155,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		return UiLang.T(zh);
 	}
 
-	internal static SceneBrowserPlugin Instance;
+	public static SceneBrowserPlugin Instance;
 
 	internal static ManualLogSource Log;
 
@@ -185,6 +185,18 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	/// <summary>待重建 UI 的标记：换肤后颜色已经写好，等下一帧从 BuildUiStep 起点重来。</summary>
 	private bool _themePending;
+
+	/// <summary>重建主界面后在同一帧原地刷新设置窗口（不关再开）。</summary>
+	private bool _restoreSettingsAfterRebuild;
+
+	private bool _keepSettingsOnThemePending;
+
+	private GameObject _detachedSettingsGo;
+	private PopupAnim _detachedSettingsAnim;
+	private RectTransform _detachedSettingsInner;
+	private Image _detachedSettingsOuterImg;
+	private RectTransform _settingsInner;
+	private Image _settingsOuterImg;
 
 	/// <summary>切换语言后等下一帧在 Update 里重建 UI，避免在按钮点击回调中途销毁界面。</summary>
 	private bool _langPending;
@@ -282,6 +294,10 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	private ConfigEntry<bool> _keepDoubleFilterCfg;
 
+	private ConfigEntry<string> _themeGroupCfg;
+
+	private ConfigEntry<string> _themeVariantCfg;
+
 	private Button _settingsDoubleFilterBtn;
 
 	private Button _langBtn;
@@ -303,6 +319,12 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	private RectTransform _pickScrollView;
 
 	private RectTransform _pickScrollContent;
+
+	private GameObject _efWaitGo;
+
+	private RectTransform _efWaitSweep;
+
+	private RectTransform _efWaitMeter;
 
 	private float _pickScrollY;
 
@@ -779,7 +801,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	private const float KnobD = 16f;
 
-	private static readonly Color OnAccent = new Color(0.04f, 0.13f, 0.13f, 1f);
+	private static Color OnAccent = new Color(0.04f, 0.13f, 0.13f, 1f);
 
 	private static Color ColBg;
 
@@ -863,8 +885,72 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		ColSideSel = UiTheme.Hover;
 		ColSideRow = UiTheme.TextSub;
 		ColGold = UiTheme.Gold;
-		MultiCardCol = (UiTheme.Light ? new Color32(0xD4, 0xE8, 0xE5, 0xFF) : new Color32(0x1E, 0x36, 0x37, 0xFF));
+		OnAccent = UiTheme.OnAccent;
+		MultiCardCol = UiTheme.CustomActive ? UiTheme.AccentSoft : (UiTheme.Light ? new Color32(0xD4, 0xE8, 0xE5, 0xFF) : new Color32(0x1E, 0x36, 0x37, 0xFF));
 		ColMulti = UiTheme.Hover;
+		if (UiTheme.CustomActive)
+		{
+			ColKk = UiTheme.Gold;
+		}
+		RPanel = UiTheme.RadiusPanel;
+		RCard = UiTheme.RadiusCard;
+		RItem = UiTheme.RadiusItem;
+		RChip = UiTheme.RadiusChip;
+		RSel = Mathf.Min(6, RItem);
+	}
+
+	/// <summary>外部主题插件调用：刷新色板并重建已打开的界面。keepSettings=true 时设置窗口原样保持打开。</summary>
+	public static void RequestRebuild(bool keepSettings = false)
+	{
+		ApplyPalette();
+		SceneBrowserPlugin inst = Instance;
+		if ((Object)(object)inst != (Object)null)
+		{
+			inst._detachedSettingsGo = null;
+			inst._detachedSettingsAnim = null;
+			inst._detachedSettingsInner = null;
+			inst._detachedSettingsOuterImg = null;
+			if (keepSettings && (Object)(object)inst._settingsGo != (Object)null)
+			{
+				inst._detachedSettingsGo = inst._settingsGo;
+				inst._detachedSettingsAnim = inst._settingsAnim;
+				inst._detachedSettingsInner = inst._settingsInner;
+				inst._detachedSettingsOuterImg = inst._settingsOuterImg;
+				inst._settingsGo.transform.SetParent((Transform)(object)inst._canvasRect, false);
+				inst._settingsGo.GetComponent<RectTransform>().anchoredPosition = Vector2.zero;
+			}
+			inst.RebuildUi();
+			if ((Object)(object)inst._detachedSettingsGo != (Object)null)
+			{
+				inst._restoreSettingsAfterRebuild = true;
+			}
+		}
+	}
+
+	public static void SetThemeSelection(string group, string variant)
+	{
+		SceneBrowserPlugin inst = Instance;
+		if ((Object)(object)inst == (Object)null) return;
+		if (inst._themeGroupCfg != null) inst._themeGroupCfg.Value = group ?? ThemeApi.DefaultGroupName;
+		if (inst._themeVariantCfg != null) inst._themeVariantCfg.Value = variant ?? "";
+	}
+
+	public static string GetThemeGroup()
+	{
+		SceneBrowserPlugin inst = Instance;
+		return ((Object)(object)inst != (Object)null && inst._themeGroupCfg != null) ? inst._themeGroupCfg.Value : ThemeApi.DefaultGroupName;
+	}
+
+	public static string GetThemeVariant()
+	{
+		SceneBrowserPlugin inst = Instance;
+		return ((Object)(object)inst != (Object)null && inst._themeVariantCfg != null) ? inst._themeVariantCfg.Value : "";
+	}
+
+	/// <summary>强调色背景上的文字：内置主题用白色，浅亮强调色（如信号黄）用深色保证可读性。</summary>
+	private static Color OnAccentText()
+	{
+		return UiTheme.CustomActive ? OnAccent : Color.white;
 	}
 
 	/// <summary>类型初始化时先按夜晚色板填一遍，避免任何路径下出现全透明默认色。</summary>
@@ -873,16 +959,16 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		ApplyPalette();
 	}
 
-	private const int RPanel = UiTheme.RadiusPanel;
+	private static int RPanel = UiTheme.RadiusPanel;
 
-	private const int RCard = UiTheme.RadiusCard;
+	private static int RCard = UiTheme.RadiusCard;
 
-	private const int RItem = UiTheme.RadiusItem;
+	private static int RItem = UiTheme.RadiusItem;
 
-	private const int RChip = UiTheme.RadiusChip;
+	private static int RChip = UiTheme.RadiusChip;
 
 	/// <summary>侧栏选中行 / 列表行的圆角：比 RItem 小，避免 20px 高时两端变成半圆。</summary>
-	private const int RSel = 6;
+	private static int RSel = 6;
 
 	private const string KeyAll = "A:";
 
@@ -948,6 +1034,9 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			_lightThemeCfg = ((BaseUnityPlugin)this).Config.Bind<bool>("UI", "Light theme", false, "界面改用白天（浅色）配色，适合在亮环境下看。标题栏「主题」按钮可随时切换");
 			_compatCfg = ((BaseUnityPlugin)this).Config.Bind<bool>("General", "Compatibility mode (no blocking)", false, "兼容模式：开启后不再拦截读取——不弹版本不匹配确认，版本筛选默认「全部」，行为与原生场景卡面板一致。适合多个整合包 / KK 与 KKS 混用的情况。标题栏「兼容模式」按钮可随时切换");
 			_keepDoubleFilterCfg = ((BaseUnityPlugin)this).Config.Bind<bool>("General", "Keep double filter on folder click", false, "开启后保留旧版行为：点击左侧作者/目录时继续叠加收藏/分类筛选；关闭时点击目录自动清除收藏/分类筛选（默认）");
+			_themeGroupCfg = ((BaseUnityPlugin)this).Config.Bind<string>("UI", "Theme group", ThemeApi.DefaultGroupName, "主题组：默认主题或主题插件注册的名称（设置窗口切换）");
+			_themeVariantCfg = ((BaseUnityPlugin)this).Config.Bind<string>("UI", "Theme variant", "", "主题组内配色变体（设置窗口下拉选择）");
+			ThemeApi.Restore(_themeGroupCfg.Value, _themeVariantCfg.Value);
 			_langCfg = ((BaseUnityPlugin)this).Config.Bind<string>("UI", "Language", "zh", new ConfigDescription("界面语言：zh=中文，en=English（右上角按钮可随时切换）", (AcceptableValueBase)(object)new AcceptableValueList<string>(new string[2] { "zh", "en" }), new object[0]));
 			UiLang.Set(_langCfg.Value);
 			RefreshLangArrays();
@@ -1619,7 +1708,15 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			if (_themePending && !_loading)
 			{
 				_themePending = false;
-				RebuildUi();
+				if (_keepSettingsOnThemePending)
+				{
+					_keepSettingsOnThemePending = false;
+					RequestRebuild(true);
+				}
+				else
+				{
+					RebuildUi();
+				}
 			}
 			if (_langPending && !_loading)
 			{
@@ -1810,7 +1907,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			{
 				CloseHelp();
 			}
-			if (Input.GetMouseButtonDown(0) && (Object)(object)_settingsGo != (Object)null && !MouseInRect(_settingsGo) && (Object)(object)_helpGo == (Object)null)
+			if (Input.GetMouseButtonDown(0) && (Object)(object)_settingsGo != (Object)null && !MouseInRect(_settingsGo) && !MouseInRect(_dropGo) && (Object)(object)_helpGo == (Object)null)
 			{
 				CloseSettings();
 			}
@@ -1819,6 +1916,21 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 				_pickToast = null;
 				_pickToastLabel.text = L("先点选分类，再点加入 / 移除");
 				((Graphic)_pickToastLabel).color = ColDim;
+			}
+			if (UiTheme.EndfieldDecor && (Object)(object)_efWaitGo != (Object)null)
+			{
+				bool scan = _scanRunning;
+				if (_efWaitGo.activeSelf != scan) _efWaitGo.SetActive(scan);
+				if (scan)
+				{
+					float bw = ((RectTransform)_efWaitGo.transform).sizeDelta.x;
+					float t = Mathf.Repeat(Time.unscaledTime, 1.3f) / 1.3f;
+					_efWaitSweep.anchoredPosition = new Vector2(-bw / 2f + t * bw, 0f);
+					int total = AllCount();
+					float p = (total > 0) ? Mathf.Clamp01((float)_scanDone / (float)total) : 0f;
+					p = Mathf.Floor(p * 20f) / 20f; // .ef-meter 每格 5%
+					_efWaitMeter.sizeDelta = new Vector2(bw * p, 9f);
+				}
 			}
 			if (_scanDone != _lastScanDone)
 			{
@@ -1842,7 +1954,12 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 				mp = new Vector2(Input.mousePosition.x, Input.mousePosition.y);
 				if (!MouseInRect(_dropGo) && !MouseInAnyDropTrigger(mp))
 				{
+					int prevOwner = _dropOwner;
 					CloseDrop();
+					if (prevOwner == 9)
+					{
+						ThemeApi.RefreshUi(true);
+					}
 				}
 			}
 			if (Input.GetMouseButtonDown(0) && (Object)(object)_inputGo != (Object)null && !MouseInRect(_inputGo))
@@ -3451,12 +3568,13 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			val.fontSize = 12;
 			val.text = (flag ? L("覆盖前二次确认：开") : L("覆盖前二次确认：关"));
 		}
-		PaintButton(btn, flag ? ColAccent : ColField, flag ? Color.white : ColSub);
+		PaintButton(btn, flag ? ColAccent : ColField, flag ? OnAccentText() : ColSub);
 	}
 
 	/// <summary>切换夜晚 / 白天配色：写回配置后整棵 UI 会按新色板重建。</summary>
 	private void OnClickTheme()
 	{
+		if (UiTheme.CustomActive) return; // 非默认主题由主题方案自带明暗配色，禁用顶栏白天/夜晚切换
 		bool light = !UiTheme.Light;
 		if (_lightThemeCfg != null)
 		{
@@ -3469,7 +3587,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		CloseNotice();
 		CloseInput();
 		CloseHelp();
-		CloseSettings();
+		if ((Object)(object)_settingsGo != (Object)null) _keepSettingsOnThemePending = true;
 		CloseCollPicker();
 		CloseDrop();
 		_themePending = true;
@@ -3481,7 +3599,9 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		{
 			return;
 		}
-		PaintPill(btn, UiTheme.Light, UiTheme.Light ? L("主题：白天") : L("主题：夜晚"));
+		btn.enabled = !UiTheme.CustomActive;
+		PaintPill(btn, !UiTheme.CustomActive && UiTheme.Light,
+			UiTheme.CustomActive ? L("主题：固定") : (UiTheme.Light ? L("主题：白天") : L("主题：夜晚")));
 	}
 
 	/// <summary>切换中文 / English：写回配置后整棵 UI 按新语言重建。</summary>
@@ -3773,10 +3893,36 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	private void ShowSettings()
 	{
 		float w = 520f;
-		float h = 280f;
-		RectTransform inner = NewCard("SettingsCard", (Transform)(object)_rootRect, w, h, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
-		_settingsGo = inner.parent.gameObject;
-		_settingsAnim = MakePopupAnim(_settingsGo, null, null, false, 0.16f);
+		float h = 360f;
+		RectTransform inner;
+		if ((Object)(object)_settingsGo != (Object)null && (Object)(object)_settingsInner != (Object)null)
+		{
+			// 原地刷新：保留设置窗口本体与动画状态，只重建内部控件，不播关闭/打开动画
+			inner = _settingsInner;
+			for (int ci = inner.childCount - 1; ci >= 0; ci--)
+			{
+				Object.Destroy((Object)inner.GetChild(ci).gameObject);
+			}
+			if ((Object)(object)_settingsOuterImg != (Object)null)
+			{
+				((Graphic)_settingsOuterImg).color = ColBorder;
+				UiTheme.Round(_settingsOuterImg, RCard);
+			}
+			Image innerImg = inner.GetComponent<Image>();
+			if ((Object)(object)innerImg != (Object)null)
+			{
+				((Graphic)innerImg).color = UiTheme.SurfaceAlt;
+				UiTheme.Round(innerImg, Mathf.Max(2, RCard - 1));
+			}
+		}
+		else
+		{
+			inner = NewCard("SettingsCard", (Transform)(object)_rootRect, w, h, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
+			_settingsGo = inner.parent.gameObject;
+			_settingsInner = inner;
+			_settingsOuterImg = inner.parent.GetComponent<Image>();
+			_settingsAnim = MakePopupAnim(_settingsGo, null, null, false, 0.16f);
+		}
 		NewRound("SetAccent", (Transform)(object)inner, 3f, 18f, -w / 2f + 20f, h / 2f - 28f, ColAccent, 1, false);
 		Text head = NewLabel((Transform)(object)inner, L("设置"), 420f, 24f, -w / 2f + 34f + 210f, h / 2f - 28f, 15, ColText, (TextAnchor)3);
 		((Object)head).name = "SettingsHead";
@@ -3809,15 +3955,55 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		((Object)refreshBtn).name = "Set_RefreshIndex";
 		PaintButton(refreshBtn, ColAccentSoft, ColAccent);
 		FitButtonText(refreshBtn, 178f, 11, 9);
-		NewRect("SetSep2", (Transform)(object)inner, w - 28f, 1f, 0f, h / 2f - 162f, ColLine, raycast: false);
-		NewLabel((Transform)(object)inner, L("数据备份"), w - 56f, 18f, -20f, h / 2f - 180f, 12, ColDim, (TextAnchor)3);
-		Button exportBtn = NewButton((Transform)(object)inner, L("导出数据"), 120f, 30f, -w / 2f + 76f, h / 2f - 214f, new UnityAction(ExportData));
+		float themeY = h / 2f - 172f;
+		NewLabel((Transform)(object)inner, L("主题"), w - 56f, 18f, -20f, themeY, 12, ColDim, (TextAnchor)3);
+		float tabsY = themeY - 36f;
+		float tabX = -w / 2f + 20f;
+		Button defTab = NewButton((Transform)(object)inner, ThemeApi.DefaultGroupName, 150f, 28f, tabX + 75f, tabsY, (UnityAction)delegate
+		{
+			ThemeApi.UseGroup(ThemeApi.DefaultGroupName, false, true);
+		});
+		((Object)defTab).name = "Set_ThemeDefault";
+		PaintButton(defTab, ThemeApi.ActiveGroup == ThemeApi.DefaultGroupName ? ColAccentSoft : ColField,
+			ThemeApi.ActiveGroup == ThemeApi.DefaultGroupName ? ColAccent : ColText);
+		FitButtonText(defTab, 132f, 11, 9);
+		tabX += 158f;
+		string[] groups = ThemeApi.GroupNames();
+		for (int gi = 1; gi < groups.Length; gi++)
+		{
+			string gname = groups[gi];
+			bool hasVar = ThemeApi.VariantNames(gname).Length > 0;
+			float tw = hasVar ? 180f : 150f;
+			float cx = tabX + tw / 2f;
+			Button gTab = NewButton((Transform)(object)inner, gname + (hasVar ? "  ▾" : ""), tw, 28f, cx, tabsY, (UnityAction)delegate
+			{
+				if (hasVar)
+				{
+					if (ThemeApi.ActiveGroup != gname) ThemeApi.UseGroup(gname, true);
+					ShowDrop(9, cx, tabsY - 18f);
+				}
+				else
+				{
+					ThemeApi.UseGroup(gname, false, true);
+				}
+			});
+			((Object)gTab).name = "Set_ThemeGroup_" + gi;
+			PaintButton(gTab, ThemeApi.ActiveGroup == gname ? ColAccentSoft : ColField,
+				ThemeApi.ActiveGroup == gname ? ColAccent : ColText);
+			FitButtonText(gTab, tw - 18f, 11, 9);
+			tabX += tw + 8f;
+		}
+		float yNext = tabsY - 36f;
+		NewRect("SetSep2", (Transform)(object)inner, w - 28f, 1f, 0f, yNext, ColLine, raycast: false);
+		NewLabel((Transform)(object)inner, L("数据备份"), w - 56f, 18f, -20f, yNext - 18f, 12, ColDim, (TextAnchor)3);
+		float backupY = yNext - 52f;
+		Button exportBtn = NewButton((Transform)(object)inner, L("导出数据"), 120f, 30f, -w / 2f + 76f, backupY, new UnityAction(ExportData));
 		((Object)exportBtn).name = "Set_Export";
 		PaintButton(exportBtn, ColAccent, OnAccent);
-		Button importBtn = NewButton((Transform)(object)inner, L("导入数据"), 120f, 30f, -w / 2f + 212f, h / 2f - 214f, new UnityAction(ImportData));
+		Button importBtn = NewButton((Transform)(object)inner, L("导入数据"), 120f, 30f, -w / 2f + 212f, backupY, new UnityAction(ImportData));
 		((Object)importBtn).name = "Set_Import";
 		PaintButton(importBtn, ColField, ColText);
-		Button folderBtn = NewButton((Transform)(object)inner, L("打开目录"), 120f, 30f, -w / 2f + 370f, h / 2f - 214f, new UnityAction(OpenBackupFolder));
+		Button folderBtn = NewButton((Transform)(object)inner, L("打开目录"), 120f, 30f, -w / 2f + 370f, backupY, new UnityAction(OpenBackupFolder));
 		((Object)folderBtn).name = "Set_OpenFolder";
 		PaintButton(folderBtn, ColField, ColSub);
 		string bf = BackupFile();
@@ -3847,6 +4033,8 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		{
 			_settingsAnim = MakePopupAnim(_settingsGo, null, null, true, 0.12f);
 			_settingsGo = null;
+			_settingsInner = null;
+			_settingsOuterImg = null;
 			_settingsCompatBtn = null;
 			_settingsOvBtn = null;
 			_settingsDoubleFilterBtn = null;
@@ -3856,6 +4044,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	/// <summary>颜色在构建时写进各控件，换肤只能整棵拆掉重来（下一次 Update 起分帧重建）。</summary>
 	private void RebuildUi()
 	{
+		_restoreSettingsAfterRebuild = false;
 		ClearCells();
 		_uiBuilt = false;
 		_uiStage = 0;
@@ -3885,12 +4074,17 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		_helpAnim = null;
 		_settingsGo = null;
 		_settingsAnim = null;
+		_settingsInner = null;
+		_settingsOuterImg = null;
 		_settingsCompatBtn = null;
 		_settingsOvBtn = null;
 		_settingsDoubleFilterBtn = null;
 		_settingsBtn = null;
 		_pickScrollView = null;
 		_pickScrollContent = null;
+		_efWaitGo = null;
+		_efWaitSweep = null;
+		_efWaitMeter = null;
 		_contentRect = null;
 		_viewportRect = null;
 		_gridFadeGroup = null;
@@ -5731,9 +5925,9 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		Image dot = EnsurePillDot(btn);
 		if ((Object)(object)dot != (Object)null)
 		{
-			((Graphic)dot).color = (on ? new Color(0.04f, 0.13f, 0.13f, 1f) : ColDim);
+			((Graphic)dot).color = (on ? OnAccent : ColDim);
 		}
-		PaintButton(btn, on ? ColAccent : ColField, on ? new Color(0.04f, 0.13f, 0.13f, 1f) : ColSub);
+		PaintButton(btn, on ? ColAccent : ColField, on ? OnAccent : ColSub);
 		FitButtonText(btn, maxTextW, 11, 9);
 	}
 
@@ -5752,6 +5946,10 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		if ((Object)(object)lbl != (Object)null)
 		{
 			((Graphic)lbl).color = fg;
+		}
+		if (UiTheme.EndfieldDecor && bg.a > 0.9f)
+		{
+			EndfieldDecor.AttachHover(btn, bg, fg);
 		}
 	}
 
@@ -5801,7 +5999,29 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		RectTransform val3 = (_panelInner = NewCard("Panel", (Transform)(object)_rootRect, PanelW, 980f, 0f, 0f, ColPanel, RPanel, true));
 		_panelInnerGroup = ((Component)val3).gameObject.AddComponent<CanvasGroup>();
 		_panelInnerGroup.alpha = 1f;
+		if (UiTheme.EndfieldDecor)
+		{
+			EndfieldDecor.AddPanelDecor(_panelInner, PanelW, 980f, ColAccent);
+		}
 		_rootGo.SetActive(false);
+		if (_restoreSettingsAfterRebuild)
+		{
+			_restoreSettingsAfterRebuild = false;
+			if ((Object)(object)_detachedSettingsGo != (Object)null)
+			{
+				_settingsGo = _detachedSettingsGo;
+				_settingsAnim = _detachedSettingsAnim;
+				_settingsInner = _detachedSettingsInner;
+				_settingsOuterImg = _detachedSettingsOuterImg;
+				_detachedSettingsGo = null;
+				_detachedSettingsAnim = null;
+				_detachedSettingsInner = null;
+				_detachedSettingsOuterImg = null;
+				_settingsGo.transform.SetParent((Transform)(object)_rootRect, false);
+				_settingsGo.GetComponent<RectTransform>().anchoredPosition = Vector2.zero;
+				ShowSettings();
+			}
+		}
 	}
 
 	private void UiStageHeader()
@@ -5910,7 +6130,11 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		float num2 = 490f - 96f;
 		_viewH = ViewH;
 		float y2 = -21f;
-		NewCard("GridBg", (Transform)(object)val3, GridRight - GridLeft, 686f, (GridLeft + GridRight) / 2f, y2, UiTheme.Sunken, RCard, false);
+		RectTransform gridBg = NewCard("GridBg", (Transform)(object)val3, GridRight - GridLeft, 686f, (GridLeft + GridRight) / 2f, y2, UiTheme.Sunken, RCard, false);
+		if (UiTheme.EndfieldDecor)
+		{
+			EndfieldDecor.AddGridDecor(gridBg, GridRight - GridLeft, 686f, ColAccent);
+		}
 		_viewportRect = NewRect("Viewport", (Transform)(object)val3, ViewW, _viewH, ViewX, y2, new Color(0f, 0f, 0f, 0f), raycast: true);
 		_gridFadeGroup = ((Component)_viewportRect).gameObject.AddComponent<CanvasGroup>();
 		_gridFadeGroup.alpha = 1f;
@@ -5939,6 +6163,12 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		((Object)_selLabel).name = "SelLabel";
 		_countLabel = NewLabel((Transform)(object)val3, "", 140f, 22f, GridRight - 90f, -432f, 13, ColSub, (TextAnchor)5);
 		((Object)_countLabel).name = "CountLabel";
+		if (UiTheme.EndfieldDecor)
+		{
+			EndfieldDecor.AddWaitBar(val3, GridRight - GridLeft, (GridLeft + GridRight) / 2f, -380f, ColAccent,
+				out _efWaitGo, out _efWaitSweep, out _efWaitMeter);
+			_efWaitGo.SetActive(false);
+		}
 		_batchGo.Clear();
 		float x = 485f;
 		AddBatchButton((Transform)(object)val3, L("全选"), 76f, ref x, num2, new UnityAction(SelectAllInView));
@@ -6071,7 +6301,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			{
 				text.text = (_searchByAuthor ? L("作者  ▼") : L("名字  ▼"));
 			}
-			PaintButton(_searchModeBtn, _searchByAuthor ? ColAccent : ColField, _searchByAuthor ? Color.white : ColSub);
+			PaintButton(_searchModeBtn, _searchByAuthor ? ColAccent : ColField, _searchByAuthor ? OnAccentText() : ColSub);
 		}
 		if ((Object)(object)_searchPlaceholder != (Object)null)
 		{
@@ -6131,7 +6361,8 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		_sideContent.anchorMax = new Vector2(0.5f, 1f);
 		_sideContent.pivot = new Vector2(0.5f, 1f);
 		_sideContent.anchoredPosition = Vector2.zero;
-		_sideHoverLine = NewRect("HoverUnderline", (Transform)(object)_sideContent, 160f, 1.5f, 0f, -27f, new Color(0.62f, 0.86f, 0.83f, 0.5f), false);
+		_sideHoverLine = NewRect("HoverUnderline", (Transform)(object)_sideContent, 160f, 1.5f, 0f, -27f,
+			new Color(ColAccent.r, ColAccent.g, ColAccent.b, UiTheme.CustomActive ? 0.85f : 0.5f), false);
 		_sideHoverLine.anchorMin = new Vector2(0.5f, 1f);
 		_sideHoverLine.anchorMax = new Vector2(0.5f, 1f);
 		_sideHoverLine.pivot = new Vector2(0.5f, 1f);
@@ -6163,7 +6394,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		_detailFile = NewLabel((Transform)(object)val, "", num3, 16f, 0f, num5 - 8f, 11, ColDim, (TextAnchor)3);
 		((Object)_detailFile).name = "DFile";
 		num5 -= 26f;
-		Text val3 = NewLabel((Transform)(object)(_detailBadge = NewRound("DBadge", (Transform)(object)val, 46f, 20f, (0f - num3) / 2f + 23f, num5 - 10f, ColKk, 5, false)), "KK", 46f, 20f, 0f, 0f, 11, Color.white, (TextAnchor)4);
+		Text val3 = NewLabel((Transform)(object)(_detailBadge = NewRound("DBadge", (Transform)(object)val, 46f, 20f, (0f - num3) / 2f + 23f, num5 - 10f, ColKk, 5, false)), "KK", 46f, 20f, 0f, 0f, 11, OnAccentText(), (TextAnchor)4);
 		((Object)val3).name = "DBadgeText";
 		_detailBadgeText = val3;
 		_detailNote = NewLabel((Transform)(object)val, "", num3 - 60f, 20f, (0f - num3) / 2f + 58f + (num3 - 60f) / 2f, num5 - 10f, 11, ColDim, (TextAnchor)3);
@@ -6191,7 +6422,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		_detailSameDirText = ((Component)((Component)val4).transform.Find("Label")).GetComponent<Text>();
 		num5 -= 40f;
 		Button val5 = NewButton((Transform)(object)val, L("读取此卡"), num3, 40f, 0f, num5 - 20f, new UnityAction(OnClickLoad));
-		PaintButton(val5, ColAccent, Color.white);
+		PaintButton(val5, ColAccent, OnAccentText());
 		num5 -= 50f;
 		float num6 = (num3 - 8f) / 2f;
 		Button impBtn2 = NewButton((Transform)(object)val, L("导入"), num6, 34f, (0f - num3) / 2f + num6 / 2f, num5 - 17f, new UnityAction(OnClickImport));
@@ -6317,6 +6548,8 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	{
 		switch (owner)
 		{
+		case 9:
+			return ThemeApi.VariantNames(ThemeApi.ActiveGroup);
 		case 6:
 			return new string[6] { L("修改时间"), L("创建日期"), L("名称"), L("大小"), L("版本"), L("时长") };
 		case 3:
@@ -6470,9 +6703,10 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			6 => _sortMode, 
 			7 => CollFilterIndex(), 
 			8 => (_searchByAuthor ? 1 : 0), 
+			9 => ThemeApi.ActiveVariantIndex(), 
 			_ => 0, 
 		};
-		float num2 = ((owner == 7) ? 214f : ((owner == 8) ? 96f : 178f));
+		float num2 = ((owner == 7) ? 214f : ((owner == 8) ? 96f : ((owner == 9) ? 200f : 178f)));
 		float num3 = 10f + 32f * (float)array.Length;
 		float y = topY - num3 / 2f;
 		RectTransform val = NewRound("ChipDrop", (Transform)(object)_rootRect, num2, num3, cxp, y, UiTheme.SurfaceAlt, RCard, true);
@@ -6498,7 +6732,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			if ((Object)(object)component2 != (Object)null)
 			{
 				component2.alignment = (TextAnchor)3;
-				((Graphic)component2).color = (Color)((i == num) ? Color.white : UiTheme.Text);
+				((Graphic)component2).color = (Color)((i == num) ? OnAccentText() : UiTheme.Text);
 				RectTransform component3 = ((Component)component2).GetComponent<RectTransform>();
 				if ((Object)(object)component3 != (Object)null)
 				{
@@ -6520,6 +6754,15 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		CloseDrop();
 		switch (dropOwner)
 		{
+		case 9:
+		{
+			string[] arr9 = ThemeApi.VariantNames(ThemeApi.ActiveGroup);
+			if (idx >= 0 && idx < arr9.Length)
+			{
+				ThemeApi.UseVariant(ThemeApi.ActiveGroup, arr9[idx], false, true);
+			}
+			return;
+		}
 		case 8:
 			_searchByAuthor = (idx == 1);
 			UpdateSearchModeUi();
@@ -6824,7 +7067,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			}
 			if (i < _chipTexts.Count && (Object)(object)_chipTexts[i] != (Object)null)
 			{
-				((Graphic)_chipTexts[i]).color = (Color)(flag ? Color.white : UiTheme.TextSub);
+				((Graphic)_chipTexts[i]).color = (Color)(flag ? OnAccentText() : UiTheme.TextSub);
 				RectTransform component2 = ((Component)_chipBtns[i]).GetComponent<RectTransform>();
 				float num = (((Object)(object)component2 != (Object)null) ? component2.sizeDelta.x : 120f);
 				int budget = Mathf.Max(3, Mathf.FloorToInt((num - 12f) / 7f));
@@ -7350,9 +7593,14 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		}
 		float k = 1f - Mathf.Exp(-20f * Time.unscaledDeltaTime);
 		_sideHoverW += (targetW - _sideHoverW) * k;
-		if (_sideHoverW < 0.2f) _sideHoverW = 0f;
-		_sideHoverLine.anchoredPosition = new Vector2(_sideHoverX, _sideHoverY);
-		_sideHoverLine.sizeDelta = new Vector2(Mathf.Max(0.01f, _sideHoverW), 1.5f);
+		if (targetW <= 0f && _sideHoverW < 0.5f) _sideHoverW = 0f;
+		bool visible = _sideHoverW >= 0.5f;
+		if (_sideHoverLine.gameObject.activeSelf != visible) _sideHoverLine.gameObject.SetActive(visible);
+		if (visible)
+		{
+			_sideHoverLine.anchoredPosition = new Vector2(_sideHoverX, _sideHoverY);
+			_sideHoverLine.sizeDelta = new Vector2(_sideHoverW, 1.5f);
+		}
 	}
 
 	/// <summary>分类窗口列表滚轮滚动。</summary>
@@ -7925,7 +8173,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 				{
 					val.text = "<color=#FFFFFF00><size=1>\u180e</size></color>" + text2;
 				}
-				((Graphic)val).color = (flag3 ? Color.white : (flag4 ? ColDim : ColSub));
+				((Graphic)val).color = (flag3 ? OnAccentText() : (flag4 ? ColDim : ColSub));
 			}
 			Image component = ((Component)_pageBtns[j]).GetComponent<Image>();
 			if ((Object)(object)component != (Object)null)
@@ -8485,6 +8733,10 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		PaintButton(val6, ColField, ColSub);
 		NewRect("DetailSep", (Transform)(object)val5, 512f, 1f, 0f, 246f, ColLine, raycast: false);
 		RawImage val7 = NewRoundImage("DThumb", (Transform)(object)val5, 512f, 288f, 0f, 94f, RItem, UiTheme.ThumbBg);
+		if (UiTheme.EndfieldDecor)
+		{
+			EndfieldDecor.AddPreviewBrackets(((Component)val7).transform.parent.GetComponent<RectTransform>(), 512f, 288f, ColAccent);
+		}
 		((Graphic)val7).color = (Color)(((Object)(object)entry.Tex != (Object)null) ? Color.white : new Color(1f, 1f, 1f, 0f));
 		val7.texture = (Texture)(object)(((Object)(object)entry.Tex != (Object)null) ? entry.Tex : PlaceholderTex());
 		Text val8 = NewLabel((Transform)(object)val5, entry.Name, 512f, 26f, 0f, -72f, 16, ColText, (TextAnchor)3);
