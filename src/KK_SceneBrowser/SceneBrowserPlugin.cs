@@ -21,7 +21,7 @@ using UnityEngine.UI;
 
 namespace KK_SceneBrowser;
 
-[BepInPlugin("kk.scene.browser", "KK Scene Browser", "1.4.1")]
+[BepInPlugin("kk.scene.browser", "KK Scene Browser", "1.4.2")]
 [BepInProcess("CharaStudio.exe")]
 [DefaultExecutionOrder(10000)]
 public partial class SceneBrowserPlugin : BaseUnityPlugin
@@ -143,7 +143,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	public const string Name = "KK Scene Browser";
 
-	public const string Version = "1.4.1";
+	public const string Version = "1.4.2";
 
 	internal const string XUnityIgnore = "\u180e";
 
@@ -951,6 +951,17 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	private static Color OnAccentText()
 	{
 		return UiTheme.CustomActive ? OnAccent : Color.white;
+	}
+
+	/// <summary>次级强调按钮：自定义主题直接用主强调色底 + 深色字，内置主题用半透明底 + 强调色字。</summary>
+	private static Color SoftAccentBg()
+	{
+		return UiTheme.CustomActive ? ColAccent : ColAccentSoft;
+	}
+
+	private static Color SoftAccentFg()
+	{
+		return UiTheme.CustomActive ? OnAccent : ColAccent;
 	}
 
 	/// <summary>类型初始化时先按夜晚色板填一遍，避免任何路径下出现全透明默认色。</summary>
@@ -1917,7 +1928,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 				_pickToastLabel.text = L("先点选分类，再点加入 / 移除");
 				((Graphic)_pickToastLabel).color = ColDim;
 			}
-			if (UiTheme.EndfieldDecor && (Object)(object)_efWaitGo != (Object)null)
+			if ((UiTheme.EndfieldDecor || UiTheme.BaDecor) && (Object)(object)_efWaitGo != (Object)null)
 			{
 				bool scan = _scanRunning;
 				if (_efWaitGo.activeSelf != scan) _efWaitGo.SetActive(scan);
@@ -1928,8 +1939,9 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 					_efWaitSweep.anchoredPosition = new Vector2(-bw / 2f + t * bw, 0f);
 					int total = AllCount();
 					float p = (total > 0) ? Mathf.Clamp01((float)_scanDone / (float)total) : 0f;
-					p = Mathf.Floor(p * 20f) / 20f; // .ef-meter 每格 5%
-					_efWaitMeter.sizeDelta = new Vector2(bw * p, 9f);
+					float bh = UiTheme.BaDecor ? 7f : 9f;
+					if (UiTheme.EndfieldDecor) p = Mathf.Floor(p * 20f) / 20f; // .ef-meter 每格 5%
+					_efWaitMeter.sizeDelta = new Vector2(bw * p, bh);
 				}
 			}
 			if (_scanDone != _lastScanDone)
@@ -3631,7 +3643,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		{
 			return;
 		}
-		PaintButton(btn, ColAccentSoft, ColAccent);
+		PaintButton(btn, SoftAccentBg(), SoftAccentFg());
 		Text lbl = ButtonLabel(btn);
 		if ((Object)(object)lbl != (Object)null)
 		{
@@ -3953,27 +3965,28 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		FitButtonText(_settingsDoubleFilterBtn, 178f, 11, 9);
 		Button refreshBtn = NewButton((Transform)(object)inner, L("更新索引"), 200f, 28f, 110f, h / 2f - 136f, new UnityAction(OnClickRefreshIndex));
 		((Object)refreshBtn).name = "Set_RefreshIndex";
-		PaintButton(refreshBtn, ColAccentSoft, ColAccent);
+		PaintButton(refreshBtn, SoftAccentBg(), SoftAccentFg());
 		FitButtonText(refreshBtn, 178f, 11, 9);
 		float themeY = h / 2f - 172f;
 		NewLabel((Transform)(object)inner, L("主题"), w - 56f, 18f, -20f, themeY, 12, ColDim, (TextAnchor)3);
 		float tabsY = themeY - 36f;
+		string[] groups = ThemeApi.GroupNames();
+		float tabW = (w - 40f - 8f * (groups.Length - 1)) / groups.Length;
 		float tabX = -w / 2f + 20f;
-		Button defTab = NewButton((Transform)(object)inner, ThemeApi.DefaultGroupName, 150f, 28f, tabX + 75f, tabsY, (UnityAction)delegate
+		Button defTab = NewButton((Transform)(object)inner, ThemeApi.DefaultGroupName, tabW, 28f, tabX + tabW / 2f, tabsY, (UnityAction)delegate
 		{
 			ThemeApi.UseGroup(ThemeApi.DefaultGroupName, false, true);
 		});
 		((Object)defTab).name = "Set_ThemeDefault";
-		PaintButton(defTab, ThemeApi.ActiveGroup == ThemeApi.DefaultGroupName ? ColAccentSoft : ColField,
-			ThemeApi.ActiveGroup == ThemeApi.DefaultGroupName ? ColAccent : ColText);
-		FitButtonText(defTab, 132f, 11, 9);
-		tabX += 158f;
-		string[] groups = ThemeApi.GroupNames();
+		PaintButton(defTab, ThemeApi.ActiveGroup == ThemeApi.DefaultGroupName ? SoftAccentBg() : ColField,
+			ThemeApi.ActiveGroup == ThemeApi.DefaultGroupName ? SoftAccentFg() : ColText);
+		FitButtonText(defTab, tabW - 18f, 11, 9);
+		tabX += tabW + 8f;
 		for (int gi = 1; gi < groups.Length; gi++)
 		{
 			string gname = groups[gi];
 			bool hasVar = ThemeApi.VariantNames(gname).Length > 0;
-			float tw = hasVar ? 180f : 150f;
+			float tw = tabW;
 			float cx = tabX + tw / 2f;
 			Button gTab = NewButton((Transform)(object)inner, gname + (hasVar ? "  ▾" : ""), tw, 28f, cx, tabsY, (UnityAction)delegate
 			{
@@ -3988,8 +4001,8 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 				}
 			});
 			((Object)gTab).name = "Set_ThemeGroup_" + gi;
-			PaintButton(gTab, ThemeApi.ActiveGroup == gname ? ColAccentSoft : ColField,
-				ThemeApi.ActiveGroup == gname ? ColAccent : ColText);
+			PaintButton(gTab, ThemeApi.ActiveGroup == gname ? SoftAccentBg() : ColField,
+				ThemeApi.ActiveGroup == gname ? SoftAccentFg() : ColText);
 			FitButtonText(gTab, tw - 18f, 11, 9);
 			tabX += tw + 8f;
 		}
@@ -5951,6 +5964,10 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		{
 			EndfieldDecor.AttachHover(btn, bg, fg);
 		}
+		else if (UiTheme.BaDecor && bg.a > 0.9f)
+		{
+			BaDecor.AttachHover(btn, bg, fg);
+		}
 	}
 
 	/// <summary>把 RawImage 包进圆角遮罩容器里（返回 RawImage）。</summary>
@@ -6002,6 +6019,10 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		if (UiTheme.EndfieldDecor)
 		{
 			EndfieldDecor.AddPanelDecor(_panelInner, PanelW, 980f, ColAccent);
+		}
+		else if (UiTheme.BaDecor)
+		{
+			BaDecor.AddPanelDecor(_panelInner, PanelW, 980f, ColAccent, ColGold, new Color(0.92f, 0.96f, 1f, 0.55f));
 		}
 		_rootGo.SetActive(false);
 		if (_restoreSettingsAfterRebuild)
@@ -6135,6 +6156,10 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		{
 			EndfieldDecor.AddGridDecor(gridBg, GridRight - GridLeft, 686f, ColAccent);
 		}
+		else if (UiTheme.BaDecor)
+		{
+			BaDecor.AddGridDecor(gridBg, GridRight - GridLeft, 686f, ColAccent);
+		}
 		_viewportRect = NewRect("Viewport", (Transform)(object)val3, ViewW, _viewH, ViewX, y2, new Color(0f, 0f, 0f, 0f), raycast: true);
 		_gridFadeGroup = ((Component)_viewportRect).gameObject.AddComponent<CanvasGroup>();
 		_gridFadeGroup.alpha = 1f;
@@ -6167,6 +6192,12 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		{
 			EndfieldDecor.AddWaitBar(val3, GridRight - GridLeft, (GridLeft + GridRight) / 2f, -380f, ColAccent,
 				out _efWaitGo, out _efWaitSweep, out _efWaitMeter);
+			_efWaitGo.SetActive(false);
+		}
+		else if (UiTheme.BaDecor)
+		{
+			BaDecor.AddWaitBar(val3, GridRight - GridLeft, (GridLeft + GridRight) / 2f, -380f, ColAccent,
+				new Color(0.89f, 0.92f, 0.94f, 1f), out _efWaitGo, out _efWaitSweep, out _efWaitMeter);
 			_efWaitGo.SetActive(false);
 		}
 		_batchGo.Clear();
@@ -8737,6 +8768,10 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		{
 			EndfieldDecor.AddPreviewBrackets(((Component)val7).transform.parent.GetComponent<RectTransform>(), 512f, 288f, ColAccent);
 		}
+		else if (UiTheme.BaDecor)
+		{
+			BaDecor.AddPreviewDecor(((Component)val7).transform.parent.GetComponent<RectTransform>(), 512f, 288f, ColAccent);
+		}
 		((Graphic)val7).color = (Color)(((Object)(object)entry.Tex != (Object)null) ? Color.white : new Color(1f, 1f, 1f, 0f));
 		val7.texture = (Texture)(object)(((Object)(object)entry.Tex != (Object)null) ? entry.Tex : PlaceholderTex());
 		Text val8 = NewLabel((Transform)(object)val5, entry.Name, 512f, 26f, 0f, -72f, 16, ColText, (TextAnchor)3);
@@ -9681,7 +9716,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			}
 		});
 		((Object)val7).name = "CollRemove";
-		PaintButton(val7, has ? ColAccentSoft : ColField, has ? ColAccent : ColSub);
+		PaintButton(val7, has ? SoftAccentBg() : ColField, has ? SoftAccentFg() : ColSub);
 		railY -= 44f;
 		Button newBtn = NewButton((Transform)(object)val, L("新建分类"), 124f, 36f, railX, railY, (UnityAction)delegate
 		{

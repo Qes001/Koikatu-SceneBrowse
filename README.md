@@ -1,6 +1,6 @@
 <h1 align="center">SD卡管理器</h1>
 
-<p align="center">SD Scene Browser v1.4.1 · <a href="README.en.md">English</a></p>
+<p align="center">SD Scene Browser v1.4.2 · <a href="README.en.md">English</a></p>
 
 Koikatsu（CharaStudio）/ Koikatsu Sunshine 场景卡浏览器。用自绘的卡片网格替换「设置 → 读取数据 → 场景卡」原生面板，支持递归扫描、作者目录树、搜索、排序筛选、收藏、自定义分类与数据备份，界面支持中英文和白天/夜晚双主题。
 
@@ -8,7 +8,7 @@ Koikatsu（CharaStudio）/ Koikatsu Sunshine 场景卡浏览器。用自绘的�
 
 ## 界面
 
-- **标题栏（两行）**：上行是标题 `SD Scene Browser v1.4.1`、索引状态（`已索引 N 张`）和 `×` 关闭；下行左侧是当前路径/目录统计，右侧依次是 `语言`、`主题`、`设置`、`帮助` 四个按钮，右边缘与关闭按钮对齐。
+- **标题栏（两行）**：上行是标题 `SD Scene Browser v1.4.2`、索引状态（`已索引 N 张`）和 `×` 关闭；下行左侧是当前路径/目录统计，右侧依次是 `语言`、`主题`、`设置`、`帮助` 四个按钮，右边缘与关闭按钮对齐。
 - **帮助窗口**：点击 `帮助` 打开用法与注意事项说明（首次使用建议先看）。
 - **设置窗口**：
   - 功能开关：`兼容模式`、`覆盖确认`、`叠加筛选`（开=旧版点目录仍叠加收藏/分类筛选，关=新版点目录自动清除收藏/分类）、`更新索引`
@@ -146,7 +146,7 @@ tools\build.ps1           编译 + 可选部署
 
 ## 主题插件扩展
 
-安装独立的主题插件 DLL 后，可在「设置 → 主题」中选择主题组（默认主题 / 终末地主题等），带多种配色的主题组通过「配色 ▾」下拉切换。第三方主题 DLL 的接入方式见 [THEME_API.md](docs/THEME_API.md)；参考实现为 `src/KK_SceneBrowser.EndfieldTheme`。
+安装独立的主题插件 DLL 后，可在「设置 → 主题」中选择主题组（默认主题 / 终末地主题 / 蔚蓝档案主题等），带多种配色的主题组通过「配色 ▾」下拉切换。现有两个主题插件：`KK_SceneBrowser.EndfieldTheme.dll`（终末地：信号黄 / 工业金 / 暖橙）与 `KK_SceneBrowser.BATheme.dll`（蔚蓝档案：青蓝 / 黄 / 浅蓝），可同时安装、互不冲突。第三方主题 DLL 的接入方式见 [THEME_API.md](docs/THEME_API.md)。
 
 ## 已知限制
 
@@ -158,6 +158,12 @@ tools\build.ps1           编译 + 可选部署
 - 与 XUnity.AutoTranslator 共存时跳过本插件界面文本
 
 ## 更新记录
+
+**v1.4.2**
+- 新增第二个独立主题插件 `KK_SceneBrowser.BATheme.dll`（蔚蓝档案主题，配色「青蓝 / 黄 / 浅蓝」），与终末地主题可同时安装；主题扩展接口新增 `BaDecor` 组件开关（黄色标题线、青色斜边与三角、按钮斜切高光、蓝色进度条）
+- 设置窗口主题按钮按注册数量等分宽度，修正多主题时按钮超出卡片
+- 修正自定义主题下浅蓝底浅蓝字问题：次级强调按钮与激活主题按钮改用主强调色底 + 深色字
+- 同步主插件与两个主题插件的版本为 1.4.2
 
 **v1.4.1**
 - 新增主题扩展接口 `ThemeApi`（详见 [THEME_API.md](docs/THEME_API.md)）与独立主题插件 `KK_SceneBrowser.EndfieldTheme.dll`：默认保持内置主题，安装主题 DLL 后在「设置 → 主题」切换主题组，终末地主题通过下拉选择「信号黄 / 工业金 / 暖橙」

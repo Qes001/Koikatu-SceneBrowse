@@ -1,6 +1,6 @@
 <h1 align="center">SD Scene Browser</h1>
 
-<p align="center">v1.4.1 · <a href="README.md">中文</a></p>
+<p align="center">v1.4.2 · <a href="README.md">中文</a></p>
 
 A scene card browser for Koikatsu (CharaStudio) / Koikatsu Sunshine. It replaces the native "Settings → Load Data → Scene Cards" panel with a custom card grid, adding recursive scanning, an author/folder tree, search, sorting and filters, favorites, custom collections, and data backup. The UI supports Chinese/English and Dark/Light themes.
 
@@ -8,7 +8,7 @@ A scene card browser for Koikatsu (CharaStudio) / Koikatsu Sunshine. It replaces
 
 ## Interface
 
-- **Header (two rows)**: Top row has the title `SD Scene Browser v1.4.1`, index status (`Indexed N cards`), and the `×` close button. Bottom row has the current path/folder stats on the left and four buttons on the right — `Lang`, `Theme`, `Settings`, `Help` — right-aligned with the close button.
+- **Header (two rows)**: Top row has the title `SD Scene Browser v1.4.2`, index status (`Indexed N cards`), and the `×` close button. Bottom row has the current path/folder stats on the left and four buttons on the right — `Lang`, `Theme`, `Settings`, `Help` — right-aligned with the close button.
 - **Help window**: Opened by the `Help` button; lists usage and important notes (recommended on first use).
 - **Settings window**:
   - Toggles: `Compat mode`, `Overwrite confirm`, `Stacked filter` (On = legacy behavior: clicking a folder keeps Favorite/Collection filters; Off = new behavior: clicking a folder clears them), `Refresh index`
@@ -146,7 +146,7 @@ tools\build.ps1           Compile + optional deploy
 
 ## Theme Plugin API
 
-Install a separate theme plugin DLL to choose a theme group in Settings (`Default`, `Endfield`, etc.); groups with multiple palettes expose a `Palette ▾` dropdown. Third-party theme development is documented in [THEME_API.md](docs/THEME_API.md), with a reference implementation in `src/KK_SceneBrowser.EndfieldTheme`.
+Install separate theme plugin DLLs to choose a theme group in Settings (`Default`, `Endfield`, `Blue Archive`, etc.); groups with multiple palettes expose a `Palette ▾` dropdown. Two theme plugins are available: `KK_SceneBrowser.EndfieldTheme.dll` (Signal Yellow / Industrial Gold / Warm Orange) and `KK_SceneBrowser.BATheme.dll` (Sky / Yellow / Pale), both installable together. Third-party theme development is documented in [THEME_API.md](docs/THEME_API.md).
 
 ## Known Limitations
 
@@ -158,6 +158,12 @@ Install a separate theme plugin DLL to choose a theme group in Settings (`Defaul
 - Plugin UI text is skipped when XUnity.AutoTranslator is present
 
 ## Changelog
+
+**v1.4.2**
+- Added a second standalone theme plugin `KK_SceneBrowser.BATheme.dll` (Blue Archive theme: Sky / Yellow / Pale), installable alongside the Endfield theme; `ThemeApi` gained `BaDecor` components (yellow title line, cyan edge with triangle foot, button shine, blue progress bar)
+- Theme tabs in Settings now share the available width evenly, fixing overflow with multiple theme groups
+- Fixed low-contrast pale-on-pale text: secondary accent buttons and active theme tabs now use the accent fill with dark text
+- Synced all three DLLs to version 1.4.2
 
 **v1.4.1**
 - Added public theme extension API `ThemeApi` (see [THEME_API.md](docs/THEME_API.md)) and a separate `KK_SceneBrowser.EndfieldTheme.dll`: the default theme stays unchanged; install the theme DLL to switch theme groups in Settings, with a dropdown for `Signal Yellow / Industrial Gold / Warm Orange`

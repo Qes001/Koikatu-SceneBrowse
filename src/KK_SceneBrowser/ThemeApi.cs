@@ -97,6 +97,7 @@ namespace KK_SceneBrowser
 			public ThemeVariant[] Variants;
 			public bool CutCorner;
 			public bool EndfieldDecor;
+			public bool BaDecor;
 		}
 
 		private static readonly List<ThemeGroup> Groups = new List<ThemeGroup>();
@@ -225,7 +226,7 @@ namespace KK_SceneBrowser
 				{
 					ActiveGroup = groupName;
 					ActiveVariant = variantName;
-					UiTheme.SetCustom(chosen.Dark, chosen.Light, UiTheme.Light, g.CutCorner, g.EndfieldDecor);
+					UiTheme.SetCustom(chosen.Dark, chosen.Light, UiTheme.Light, g.CutCorner, g.EndfieldDecor, g.BaDecor);
 				}
 			}
 			SceneBrowserPlugin.SetThemeSelection(ActiveGroup, ActiveVariant);

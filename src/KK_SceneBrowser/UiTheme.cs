@@ -51,6 +51,9 @@ namespace KK_SceneBrowser
 		/// <summary>是否启用 Endfield 装饰组件（工程网格、顶沿信号条、标尺、斜纹等待条、预览角标、悬停擦除）。</summary>
 		public static bool EndfieldDecor;
 
+		/// <summary>是否启用 BA（蔚蓝档案）装饰组件（黄色标题线、青色斜边、斜切高光、蓝色进度条）。</summary>
+		public static bool BaDecor;
+
 		private static ThemeApi.Palette _customDark;
 
 		private static ThemeApi.Palette _customLight;
@@ -117,7 +120,7 @@ namespace KK_SceneBrowser
 		}
 
 		/// <summary>由外部主题插件（ThemeApi）调用：注册深/浅两套自定义色板。</summary>
-		internal static void SetCustom(ThemeApi.Palette dark, ThemeApi.Palette light, bool startLight, bool cutCorner, bool decor)
+		internal static void SetCustom(ThemeApi.Palette dark, ThemeApi.Palette light, bool startLight, bool cutCorner, bool decor, bool baDecor = false)
 		{
 			_customDark = dark;
 			_customLight = light;
@@ -125,6 +128,7 @@ namespace KK_SceneBrowser
 			CustomLight = startLight;
 			CutCorner = cutCorner;
 			EndfieldDecor = decor;
+			BaDecor = baDecor;
 			Light = startLight;
 			ApplyCustom(startLight ? light : dark);
 			Cache.Clear();
@@ -136,6 +140,7 @@ namespace KK_SceneBrowser
 			CustomLight = false;
 			CutCorner = false;
 			EndfieldDecor = false;
+			BaDecor = false;
 			RadiusPanel = 16;
 			RadiusCard = 12;
 			RadiusItem = 9;

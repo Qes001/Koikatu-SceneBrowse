@@ -61,6 +61,7 @@ public struct ThemeGroup
     public ThemeVariant[] Variants;  // 至少一个变体
     public bool CutCorner;           // true=右下 7px 切角卡片（替代圆角）
     public bool EndfieldDecor;       // true=启用 Endfield 界面组件（见下）
+    public bool BaDecor;             // true=启用 BA（蔚蓝档案）界面组件（见下）
 }
 ```
 
@@ -146,6 +147,19 @@ public class MyThemePlugin : BaseUnityPlugin
 | 按钮悬停擦除（强调色底 + 深色字） | `.ef-btn:hover` | 普通按钮（主按钮 / 危险按钮不覆盖） |
 
 关闭 `EndfieldDecor` 则只应用配色与切角；切回「默认主题」时以上组件全部撤除。
+
+### `BaDecor` 附带的界面组件
+
+`ThemeGroup.BaDecor = true` 时启用 BA（蔚蓝档案）风格组件（实现见 `src/KK_SceneBrowser/BaDecor.cs`，移植自 ba-frontend-style-main）：
+
+| 组件 | 对应前端样式 | 位置 |
+|---|---|---|
+| 顶栏浅蓝底 + 3px 青色顶沿 + 4px 黄色标题下划线 | `.ba-topbar` / `.ba-heading::after` | 主面板顶部 |
+| 8px 青色左斜边 + 左下浅蓝三角 | `.ba-card::after` / `card-foot.svg` | 网格工作区、详情预览 |
+| 按钮斜切高光与悬停浅蓝反馈 | `.ba-button:hover` / `::after` | 普通按钮 |
+| 蓝色进度条（浅灰轨 + 青蓝填充 + 斜向扫光） | `.ba-progress` | 索引扫描时 |
+
+参考实现：`src/KK_SceneBrowser.BATheme/BAThemePlugin.cs` 与 `tools/build-ba-theme.ps1`，注册主题组「蔚蓝档案主题」，含「青蓝 / 黄 / 浅蓝」三种配色。
 
 ## 编译与加载顺序
 

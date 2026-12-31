@@ -1,0 +1,58 @@
+{
+  "palettes": {
+    "sky": {
+      "bg": "#EAF4FB",
+      "paper": "#FFFFFF",
+      "popup": "#F0F0F0",
+      "navy": "#2D4C72",
+      "ink": "#2D4664",
+      "icon": "#466397",
+      "muted": "#4C5866",
+      "line": "#D4E2EB",
+      "track": "#E2EAF0",
+      "field": "#F3F8FC",
+      "pale": "#EAF4FF",
+      "cyan": "#72DAFF",
+      "yellow": "#FFEE00",
+      "accent": "#72DAFF",
+      "danger": "#A33B3B",
+      "success": "#3C9ACF"
+    },
+    "yellow": {
+      "bg": "#EAF4FB",
+      "paper": "#FFFFFF",
+      "popup": "#F0F0F0",
+      "navy": "#2D4C72",
+      "ink": "#2D4664",
+      "icon": "#466397",
+      "muted": "#4C5866",
+      "line": "#D4E2EB",
+      "track": "#E2EAF0",
+      "field": "#F3F8FC",
+      "pale": "#EAF4FF",
+      "cyan": "#72DAFF",
+      "yellow": "#FFEE00",
+      "accent": "#FFD340",
+      "danger": "#A33B3B",
+      "success": "#3C9ACF"
+    },
+    "pale": {
+      "bg": "#EAF4FB",
+      "paper": "#FFFFFF",
+      "popup": "#F0F0F0",
+      "navy": "#2D4C72",
+      "ink": "#2D4664",
+      "icon": "#466397",
+      "muted": "#4C5866",
+      "line": "#D4E2EB",
+      "track": "#E2EAF0",
+      "field": "#F3F8FC",
+      "pale": "#EAF4FF",
+      "cyan": "#72DAFF",
+      "yellow": "#FFEE00",
+      "accent": "#A8E4FF",
+      "danger": "#A33B3B",
+      "success": "#3C9ACF"
+    }
+  }
+}
