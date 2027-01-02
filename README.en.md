@@ -1,6 +1,6 @@
 <h1 align="center">SD Scene Browser</h1>
 
-<p align="center">v1.4.2 · <a href="README.md">中文</a></p>
+<p align="center">v1.4.3 · <a href="README.md">中文</a></p>
 
 A scene card browser for Koikatsu (CharaStudio) / Koikatsu Sunshine. It replaces the native "Settings → Load Data → Scene Cards" panel with a custom card grid, adding recursive scanning, an author/folder tree, search, sorting and filters, favorites, custom collections, and data backup. The UI supports Chinese/English and Dark/Light themes.
 
@@ -8,7 +8,7 @@ A scene card browser for Koikatsu (CharaStudio) / Koikatsu Sunshine. It replaces
 
 ## Interface
 
-- **Header (two rows)**: Top row has the title `SD Scene Browser v1.4.2`, index status (`Indexed N cards`), and the `×` close button. Bottom row has the current path/folder stats on the left and four buttons on the right — `Lang`, `Theme`, `Settings`, `Help` — right-aligned with the close button.
+- **Header (two rows)**: Top row has the title `SD Scene Browser v1.4.3`, index status (`Indexed N cards`), and the `×` close button. Bottom row has the current path/folder stats on the left and four buttons on the right — `Lang`, `Theme`, `Settings`, `Help` — right-aligned with the close button.
 - **Help window**: Opened by the `Help` button; lists usage and important notes (recommended on first use).
 - **Settings window**:
   - Toggles: `Compat mode`, `Overwrite confirm`, `Stacked filter` (On = legacy behavior: clicking a folder keeps Favorite/Collection filters; Off = new behavior: clicking a folder clears them), `Refresh index`
@@ -158,6 +158,12 @@ Install separate theme plugin DLLs to choose a theme group in Settings (`Default
 - Plugin UI text is skipped when XUnity.AutoTranslator is present
 
 ## Changelog
+
+**v1.4.3**
+- Fixed the loading spinner and render the overlay before starting the native loader.
+- Track the scene-loading coroutine until completion.
+- Synced the main plugin and both theme plugins to 1.4.3.
+
 
 **v1.4.2**
 - Added a second standalone theme plugin `KK_SceneBrowser.BATheme.dll` (Blue Archive theme: Sky / Yellow / Pale), installable alongside the Endfield theme; `ThemeApi` gained `BaDecor` components (yellow title line, cyan edge with triangle foot, button shine, blue progress bar)

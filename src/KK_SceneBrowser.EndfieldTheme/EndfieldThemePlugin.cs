@@ -15,7 +15,7 @@ namespace KK_SceneBrowser.EndfieldTheme
 	/// 默认仍使用插件内置主题；安装本 DLL 后可在「设置」窗口的「主题方案」中切换。
 	/// 配色直接取自 Endfield-frontend-style 的 assets/tokens.json（随 DLL 内嵌）。
 	/// </summary>
-	[BepInPlugin("kk.scene.browser.endfield.theme", "Endfield Theme for SD Scene Browser", "1.4.2")]
+	[BepInPlugin("kk.scene.browser.endfield.theme", "Endfield Theme for SD Scene Browser", "1.4.3")]
 	public class EndfieldThemePlugin : BaseUnityPlugin
 	{
 		private const string ResourceName = "EndfieldTheme.tokens.json";

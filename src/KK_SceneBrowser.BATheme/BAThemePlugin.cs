@@ -15,7 +15,7 @@ namespace KK_SceneBrowser.BATheme
 	/// 默认仍使用内置主题；安装本 DLL 后可在「设置 → 主题」切换，配色下拉选择「青蓝 / 黄 / 浅蓝」。
 	/// 配色取自 ba-frontend-style-main/assets/ba.css（随 DLL 内嵌 ba-tokens.json）。
 	/// </summary>
-	[BepInPlugin("kk.scene.browser.ba.theme", "BA Theme for SD Scene Browser", "1.4.2")]
+	[BepInPlugin("kk.scene.browser.ba.theme", "BA Theme for SD Scene Browser", "1.4.3")]
 	public class BAThemePlugin : BaseUnityPlugin
 	{
 		private const string ResourceName = "BATheme.tokens.json";

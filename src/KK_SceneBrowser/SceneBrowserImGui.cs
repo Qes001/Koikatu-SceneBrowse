@@ -33,6 +33,9 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	private Rect _imRect;
 	private bool _imPlaced;
 	private float _imSideScroll;
+	private bool _imSideIndicatorReady;
+	private Rect _imSideIndicator;
+	private int _imSideIndicatorFrame = -1;
 	private float _imGridScroll;
 	private readonly List<SideRow> _imSideRows = new List<SideRow>();
 	private string _imSearch = "";
@@ -269,6 +272,8 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		_imVisible = true;
 		_imPlaced = false;
 		_imSideScroll = 0f;
+		_imSideIndicatorReady = false;
+		_imSideIndicatorFrame = -1;
 		_imGridScroll = 0f;
 		_imSideRows.Clear();
 		_sideDirty = true;
@@ -809,6 +814,30 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		}
 
 		string current = CurrentSideKey();
+		int selectedIndex = _imSideRows.FindIndex(delegate(SideRow row) {
+			return string.Equals(row.Key, current, StringComparison.OrdinalIgnoreCase);
+		});
+		if (selectedIndex < 0) _imSideIndicatorReady = false;
+		else
+		{
+			float inset = Mathf.Min(_imSideRows[selectedIndex].Depth, 5) * 11f;
+			Rect target = new Rect(x + 4f + inset, selectedIndex * rowH, w - 16f - inset, rowH - 1f);
+			if (!_imSideIndicatorReady) { _imSideIndicator = target; _imSideIndicatorReady = true; }
+			else if (Event.current.type == EventType.Repaint && _imSideIndicatorFrame != Time.frameCount)
+			{
+				float k = 1f - Mathf.Exp(-18f * Time.unscaledDeltaTime);
+				_imSideIndicator = new Rect(
+					Mathf.Lerp(_imSideIndicator.x, target.x, k),
+					Mathf.Lerp(_imSideIndicator.y, target.y, k),
+					Mathf.Lerp(_imSideIndicator.width, target.width, k), target.height);
+			}
+			if (Event.current.type == EventType.Repaint) _imSideIndicatorFrame = Time.frameCount;
+			float iy = top + _imSideIndicator.y - _imSideScroll;
+			float clipTop = Mathf.Max(top, iy);
+			float clipBottom = Mathf.Min(top + viewH, iy + _imSideIndicator.height);
+			if (clipBottom > clipTop)
+				ImStyle.Fill(new Rect(_imSideIndicator.x, clipTop, _imSideIndicator.width, clipBottom - clipTop), ImStyle.Sel, 4);
+		}
 		for (int i = 0; i < _imSideRows.Count; i++)
 		{
 			float ry = top + i * rowH - _imSideScroll;
@@ -818,8 +847,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			Rect r = new Rect(x + 4f, ry, w - 16f, rowH - 1f);
 			bool sel = String.Equals(row.Key, current, StringComparison.OrdinalIgnoreCase);
 			bool hover = ImPointed(r);
-			if (sel) ImStyle.Fill(r, ImStyle.Sel, 4);
-			else if (hover) ImStyle.Fill(r, new Color(1f, 1f, 1f, .05f), 4);
+			if (!sel && hover) ImStyle.Fill(r, new Color(1f, 1f, 1f, .05f), 4);
 
 			int depth = Mathf.Min(row.Depth, 5);
 			float left = r.x + 6f + depth * 11f;

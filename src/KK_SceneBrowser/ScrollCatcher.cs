@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using UnityEngine;
 using UnityEngine.EventSystems;
 
@@ -12,7 +12,7 @@ public class ScrollCatcher : MonoBehaviour, IScrollHandler, IEventSystemHandler,
 
 	public void OnScroll(PointerEventData e)
 	{
-		if (WheelHandler != null && e != null)
+		if (WheelHandler != null && e != null && Mathf.Abs(e.scrollDelta.y) > .001f)
 		{
 			WheelHandler(e.scrollDelta.y);
 		}

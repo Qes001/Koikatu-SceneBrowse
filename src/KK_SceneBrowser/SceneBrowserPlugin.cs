@@ -21,7 +21,7 @@ using UnityEngine.UI;
 
 namespace KK_SceneBrowser;
 
-[BepInPlugin("kk.scene.browser", "KK Scene Browser", "1.4.2")]
+[BepInPlugin("kk.scene.browser", "KK Scene Browser", "1.4.3")]
 [BepInProcess("CharaStudio.exe")]
 [DefaultExecutionOrder(10000)]
 public partial class SceneBrowserPlugin : BaseUnityPlugin
@@ -143,7 +143,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	public const string Name = "KK Scene Browser";
 
-	public const string Version = "1.4.2";
+	public const string Version = "1.4.3";
 
 	internal const string XUnityIgnore = "\u180e";
 
@@ -472,7 +472,14 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	private readonly List<Text> _sideRowCounts = new List<Text>();
 
-	private readonly List<Image> _sideSelBgs = new List<Image>();
+	private RectTransform _sideIndicator;
+	private bool _sideIndicatorReady;
+	private sealed class SideExit
+	{
+		public Button Button;
+		public float TargetY;
+	}
+	private readonly List<SideExit> _sideExits = new List<SideExit>();
 
 	private readonly List<Vector2> _sideSelGeom = new List<Vector2>();
 
@@ -492,7 +499,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	private int _sideSelIndex = -1;
 
-	private float _sideSelAnim = 1f;
+	
 
 	private readonly List<string> _sideKeys = new List<string>();
 
@@ -535,10 +542,12 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	private bool _loadSawPanelGone;
 
 	private float _loadStart;
+	private string _pendingLoadPath;
+	private bool _loadCoroutineActive;
+	private int _loadTicket;
 
 	private GameObject _loadGo;
 
-	private Image[] _loadSpin;
 
 	private Text _loadText;
 
@@ -547,11 +556,8 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		public GameObject Go;
 		public GameObject Root;
 		public Image Backdrop;
-		public float Elapsed;
-		public float Duration;
 		public bool Closing;
-		public float FromScale;
-		public float FromAlpha;
+		public PopupMotion Motion;
 	}
 
 	private PopupAnim _menuAnim;
@@ -1144,6 +1150,17 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		}
 		try
 		{
+			MethodInfo routine = typeof(Studio.Studio).GetMethod("LoadSceneCoroutine", BindingFlags.Instance | BindingFlags.Public, null, new Type[1] { typeof(string) }, null);
+			MethodInfo track = typeof(SceneBrowserPlugin).GetMethod("SceneLoadRoutinePostfix", BindingFlags.Static | BindingFlags.NonPublic);
+			if (routine != null && track != null)
+			{
+				try
+				{
+					new Harmony("kk.scene.browser.loadprogress").Patch(routine, null, new HarmonyMethod(track), null, null, null);
+					Log.LogInfo((object)"patched Studio.LoadSceneCoroutine");
+				}
+				catch (Exception ex) { Log.LogWarning((object)("load progress hook: " + ex.Message)); }
+			}
 			MethodInfo method5 = typeof(SceneInfo).GetMethod("Load", BindingFlags.Instance | BindingFlags.Public, null, new Type[1] { typeof(string) }, null);
 			MethodInfo method6 = typeof(SceneBrowserPlugin).GetMethod("SceneLoadPostfix", BindingFlags.Static | BindingFlags.NonPublic);
 			if (method5 == null || method6 == null)
@@ -1753,11 +1770,11 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 					_loadSawPanelGone = true;
 				}
 				bool flag = _loadSawPanelGone && !panelGone;
-				if (loadElapsed > 30f || (flag && loadElapsed > 0.5f))
+				if (_loadCoroutineActive ? loadElapsed > 180f : (loadElapsed > 30f || (flag && loadElapsed > 0.5f)))
 				{
 					FinishLoading();
 				}
-				else if (!_loadSawPanelGone && loadElapsed > 8f)
+				else if (!_loadCoroutineActive && !_loadSawPanelGone && loadElapsed > 8f)
 				{
 					// 读取根本没开始：常见于被其他插件的「场景保护」拦截，或卡与当前游戏版本不符。
 					// 这种情况原生面板不会关闭，不能一直压着加载遮罩，否则之后点什么都像点不动。
@@ -1884,6 +1901,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 				StartScan();
 			}
 			PumpThumbnails();
+			TickCardMotion();
 			UpdateScrollAndCells();
 			AnimateCellFades();
 			AnimateCellBorders();
@@ -2073,8 +2091,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		{
 			if (Input.GetKeyDown((KeyCode)27))
 			{
-				Object.Destroy((Object)(object)_confirmGo);
-				_confirmGo = null;
+				CloseConfirmMotion();
 			}
 			return;
 		}
@@ -2696,15 +2713,35 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		}
 	}
 
+	private static void SceneLoadRoutinePostfix(string __0, ref IEnumerator __result)
+	{
+		SceneBrowserPlugin instance = Instance;
+		if (instance == null || !instance._loading || __result == null ||
+			!string.Equals(instance._pendingLoadPath, __0, StringComparison.OrdinalIgnoreCase)) return;
+		instance._loadCoroutineActive = true;
+		__result = TrackSceneLoad(__result, instance, instance._loadTicket);
+	}
+
+	private static IEnumerator TrackSceneLoad(IEnumerator routine, SceneBrowserPlugin instance, int ticket)
+	{
+		try
+		{
+			while (routine.MoveNext()) yield return routine.Current;
+		}
+		finally
+		{
+			if (routine is IDisposable disposable) disposable.Dispose();
+			if (instance != null && instance._loading && instance._loadTicket == ticket) instance.FinishLoading();
+		}
+	}
+
 	private static void SceneLoadPostfix(string __0, bool __result)
 	{
 		try
 		{
 			SceneBrowserPlugin instance = Instance;
-			if ((Object)(object)instance != (Object)null && instance._loading)
-			{
-				instance.FinishLoading();
-			}
+			if (instance != null && instance._loading && !instance._loadCoroutineActive &&
+				string.Equals(instance._pendingLoadPath, __0, StringComparison.OrdinalIgnoreCase)) instance.FinishLoading();
 			if (__result && !string.IsNullOrEmpty(__0))
 			{
 				_lastScenePath = __0;
@@ -3279,6 +3316,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		((Selectable)val2).transition = (Selectable.Transition)0;
 		((UnityEvent)val2.onClick).AddListener(new UnityAction(CloseOverwriteConfirm));
 		RectTransform val3 = NewCard("Card", (Transform)(object)val, 500f, 240f, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
+		OpenOverlayMotion(val3.parent.GetComponent<RectTransform>(), val);
 		NewLabel((Transform)(object)val3, L("确定覆盖保存？"), 440f, 26f, 0f, 86f, 17, ColText, (TextAnchor)4);
 		NewLabel((Transform)(object)val3, Clip(Path.GetFileName(_lastScenePath), 40), 440f, 20f, 0f, 58f, 12, ColSub, (TextAnchor)4);
 		NewLabel((Transform)(object)val3, L("原卡文件会被直接替换，且无法从本插件恢复"), 440f, 20f, 0f, 32f, 12, ColDim, (TextAnchor)4);
@@ -3301,7 +3339,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		}
 		if ((Object)(object)_ovConfirmGo != (Object)null)
 		{
-			Object.Destroy((Object)(object)_ovConfirmGo);
+			CloseOverlayMotion(_ovConfirmGo);
 			_ovConfirmGo = null;
 		}
 	}
@@ -3333,6 +3371,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		((Selectable)val2).transition = (Selectable.Transition)0;
 		((UnityEvent)val2.onClick).AddListener(new UnityAction(CloseNotice));
 		RectTransform val3 = NewCard("Card", (Transform)(object)val, 520f, 220f, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
+		OpenOverlayMotion(val3.parent.GetComponent<RectTransform>(), val);
 		NewLabel((Transform)(object)val3, title ?? L("提示"), 460f, 26f, 0f, 68f, 17, ColText, (TextAnchor)4);
 		NewLabel((Transform)(object)val3, msg, 460f, 64f, 0f, 18f, 12, ColSub, (TextAnchor)4);
 		Button val4 = NewButton((Transform)(object)val3, L("知道了"), 140f, 40f, 0f, -68f, new UnityAction(CloseNotice));
@@ -3348,7 +3387,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		}
 		if ((Object)(object)_noticeGo != (Object)null)
 		{
-			Object.Destroy((Object)(object)_noticeGo);
+			CloseOverlayMotion(_noticeGo);
 			_noticeGo = null;
 		}
 	}
@@ -3394,6 +3433,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		((UnityEvent)val2.onClick).AddListener(new UnityAction(CloseNotice));
 		bool hasLinks = linkLabels != null && linkUrls != null && linkLabels.Length > 0 && linkUrls.Length == linkLabels.Length;
 		RectTransform val3 = NewCard("Card", (Transform)(object)val, 540f, (hasLinks ? 300f : 250f), 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
+		OpenOverlayMotion(val3.parent.GetComponent<RectTransform>(), val);
 		NewLabel((Transform)(object)val3, title, 480f, 26f, 0f, (hasLinks ? 110f : 82f), 17, ColText, (TextAnchor)4);
 		NewLabel((Transform)(object)val3, msg, 480f, 76f, 0f, (hasLinks ? 48f : 26f), 12, ColSub, (TextAnchor)4);
 		if (hasLinks)
@@ -4112,14 +4152,16 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		_sideRows.Clear();
 		_sideRowTexts.Clear();
 		_sideRowCounts.Clear();
-		_sideSelBgs.Clear();
+		_sideIndicator = null;
+		_sideIndicatorReady = false;
+		_sideExits.Clear();
 		_sideSelGeom.Clear();
 		_sideRowTargetY.Clear();
 		_sideHoverLine = null;
 		_sideHoverIdx = -1;
 		_sideHoverW = 0f;
 		_sideSelIndex = -1;
-		_sideSelAnim = 1f;
+		
 		_sideKeys.Clear();
 		_sideRowDefs.Clear();
 		_detailVals.Clear();
@@ -4746,6 +4788,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	private void RefreshView(bool keepPos)
 	{
+		StopCardMotion();
 		List<Entry> list;
 		lock (_all)
 		{
@@ -4942,7 +4985,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			Log.LogInfo((object)("restore scroll: " + _scrollY));
 		}
 		// 切换作者 / 目录 / 筛选 / 排序时轻微淡入，配合逐卡错峰淡入，避免硬切也避免整体闪暗。
-		_gridFade = 0.72f;
+		_gridFade = 1f;
 		_gridFadeElapsed = 0f;
 		if ((Object)(object)_gridFadeGroup != (Object)null)
 		{
@@ -4992,54 +5035,32 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	private static PopupAnim MakePopupAnim(GameObject go, GameObject root, Image backdrop, bool closing, float duration)
 	{
-		PopupAnim a = new PopupAnim
-		{
-			Go = go,
-			Root = root,
-			Backdrop = backdrop,
-			Duration = duration,
-			Closing = closing,
-			FromScale = go != null ? go.transform.localScale.x : 1f,
-			FromAlpha = backdrop != null ? ((Graphic)backdrop).color.a : 1f
-		};
-		if (!closing && go != null) go.transform.localScale = Vector3.zero;
-		return a;
+		PopupAnim anim = new PopupAnim { Go = go, Root = root, Backdrop = backdrop, Closing = closing };
+		if (go == null) return anim;
+		PopupMotion motion = go.GetComponent<PopupMotion>();
+		if (motion == null) motion = go.AddComponent<PopupMotion>();
+		anim.Motion = motion;
+		motion.Begin(root, backdrop, closing, duration);
+		return anim;
 	}
 
-	private static void AnimatePopup(ref PopupAnim a)
+	private static void AnimatePopup(ref PopupAnim anim)
 	{
-		if (a == null) return;
-		if ((Object)(object)a.Go == (Object)null)
-		{
-			if (a.Closing && (Object)(object)a.Root != (Object)null) Object.Destroy((Object)(object)a.Root);
-			a = null;
-			return;
-		}
-		a.Elapsed += Time.unscaledDeltaTime;
-		float t = Mathf.Clamp01(a.Elapsed / a.Duration);
-		float eased = 1f - (1f - t) * (1f - t) * (1f - t);
-		float s = a.Closing ? Mathf.Lerp(a.FromScale, 0f, eased) : Mathf.Lerp(0.01f, 1f, eased);
-		a.Go.transform.localScale = new Vector3(s, s, 1f);
-		if ((Object)(object)a.Backdrop != (Object)null)
-		{
-			// 遮罩跟随卡片缩放同步淡入淡出，避免先出现一层底色再慢慢放大内容。
-			Color c = ((Graphic)a.Backdrop).color;
-			float f = a.Closing ? (1f - eased) : eased;
-			c.a = a.FromAlpha * f;
-			((Graphic)a.Backdrop).color = c;
-		}
-		if (t >= 1f)
-		{
-			if (a.Closing)
-			{
-				Object.Destroy((Object)(object)(a.Root != null ? a.Root : a.Go));
-			}
-			else
-			{
-				a.Go.transform.localScale = Vector3.one;
-			}
-			a = null;
-		}
+		if (anim == null) return;
+		if (anim.Go == null || anim.Motion == null || !anim.Motion.Running) anim = null;
+	}
+
+	private static void OpenOverlayMotion(RectTransform card, RectTransform root)
+	{
+		MakePopupAnim(card.gameObject, root.gameObject, root.GetComponent<Image>(), false, .16f);
+	}
+
+	private static void CloseOverlayMotion(GameObject root)
+	{
+		if (root == null) return;
+		Transform card = root.transform.Find("Card");
+		if (card == null) { Object.Destroy(root); return; }
+		MakePopupAnim(card.gameObject, root, root.GetComponent<Image>(), true, .12f);
 	}
 
 	private float CellFadeDelay(int idx)
@@ -5276,6 +5297,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			_cellFade.Remove(list2[k]);
 		}
 		_contentRect.anchoredPosition = new Vector2(0f, _scrollY);
+		UpdateLoadingSkeletons();
 		if ((Object)(object)_sbThumb != (Object)null && (Object)(object)_sbTrack != (Object)null)
 		{
 			float num10 = ((_contentH <= _viewH) ? 1f : (_viewH / _contentH));
@@ -5309,7 +5331,8 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		float num3 = _gridOffX + (float)num2 * (_cellW + 12f);
 		float num4 = 8f + (float)num * (_cellH + 12f);
 		component.sizeDelta = new Vector2(_cellW, _cellH);
-		component.anchoredPosition = new Vector2(num3, 0f - num4);
+		component.anchoredPosition = new Vector2(num3 + _cellW * .5f, -num4 - _cellH * .5f);
+		component.localRotation = Quaternion.identity;
 		Entry entry = _view[idx];
 		bool flag = idx == _selected;
 		bool flag2 = _multi.Count > 0 && _multi.Contains(entry.Path);
@@ -5401,6 +5424,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 				}
 			}
 		}
+		UpdateCellSkeleton(value, entry);
 		Transform val4 = value.transform.Find("FavStar");
 		if ((Object)(object)val4 != (Object)null)
 		{
@@ -5619,6 +5643,9 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	private void ClearCells()
 	{
+		for (int i = 0; i < _loadingSkeletons.Count; i++)
+			if (_loadingSkeletons[i] != null) Object.Destroy(_loadingSkeletons[i].gameObject);
+		_loadingSkeletons.Clear();
 		foreach (KeyValuePair<int, GameObject> cell in _cells)
 		{
 			if ((Object)(object)cell.Value != (Object)null)
@@ -6166,7 +6193,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		((Component)_viewportRect).gameObject.AddComponent<RectMask2D>();
 		ScrollCatcher scrollCatcher = ((Component)_viewportRect).gameObject.AddComponent<ScrollCatcher>();
 		scrollCatcher.WheelHandler = OnWheel;
-		scrollCatcher.DragHandler = OnDrag;
+
 		_contentRect = NewRect("Content", (Transform)(object)_viewportRect, 1076f, _viewH, 0f, 0f, new Color(0f, 0f, 0f, 0f), raycast: false);
 		_contentRect.anchorMin = new Vector2(0.5f, 1f);
 		_contentRect.anchorMax = new Vector2(0.5f, 1f);
@@ -6392,6 +6419,12 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		_sideContent.anchorMax = new Vector2(0.5f, 1f);
 		_sideContent.pivot = new Vector2(0.5f, 1f);
 		_sideContent.anchoredPosition = Vector2.zero;
+		_sideIndicator = NewRound("SideSelection", (Transform)(object)_sideContent, 20f, 20f, 0f, 0f, ColSideSel, RSel, false);
+		_sideIndicator.anchorMin = new Vector2(0.5f, 1f);
+		_sideIndicator.anchorMax = new Vector2(0.5f, 1f);
+		_sideIndicator.pivot = new Vector2(0.5f, 0.5f);
+		_sideIndicator.SetAsFirstSibling();
+		_sideIndicator.gameObject.SetActive(false);
 		_sideHoverLine = NewRect("HoverUnderline", (Transform)(object)_sideContent, 160f, 1.5f, 0f, -27f,
 			new Color(ColAccent.r, ColAccent.g, ColAccent.b, UiTheme.CustomActive ? 0.85f : 0.5f), false);
 		_sideHoverLine.anchorMin = new Vector2(0.5f, 1f);
@@ -6741,18 +6774,25 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		float num3 = 10f + 32f * (float)array.Length;
 		float y = topY - num3 / 2f;
 		RectTransform val = NewRound("ChipDrop", (Transform)(object)_rootRect, num2, num3, cxp, y, UiTheme.SurfaceAlt, RCard, true);
+		// Keep the top edge fixed at the trigger while the list is revealed.
+		val.pivot = new Vector2(.5f, 1f);
+		val.anchoredPosition = new Vector2(cxp, topY);
 		_dropGo = ((Component)val).gameObject;
+		_dropGo.AddComponent<DropReveal>().Begin(num3);
 		_dropFrame = Time.frameCount;
 		_dropBtns.Clear();
 		_dropTexts.Clear();
 		for (int i = 0; i < array.Length; i++)
 		{
 			int ii = i;
-			float y2 = num3 / 2f - 5f - 16f - (float)i * 32f;
+			float y2 = -5f - 16f - (float)i * 32f;
 			Button val2 = NewButton((Transform)(object)val, array[i], num2 - 12f, 30f, 0f, y2, (UnityAction)delegate
 			{
 				OnDropPick(ii);
 			});
+			RectTransform option = ((Component)val2).GetComponent<RectTransform>();
+			option.anchorMin = option.anchorMax = new Vector2(.5f, 1f);
+			option.anchoredPosition = new Vector2(0f, y2);
 			((Object)val2).name = "Drop" + i;
 			Image component = ((Component)val2).GetComponent<Image>();
 			if ((Object)(object)component != (Object)null)
@@ -7029,7 +7069,9 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	{
 		if ((Object)(object)_dropGo != (Object)null)
 		{
-			Object.Destroy((Object)(object)_dropGo);
+			DropReveal reveal = _dropGo.GetComponent<DropReveal>();
+			if (reveal != null) reveal.Close();
+			else Object.Destroy((Object)(object)_dropGo);
 			_dropGo = null;
 		}
 		_dropOwner = -1;
@@ -7327,45 +7369,66 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	/// <summary>原地复用侧栏行：切换作者/目录时只更新文字与高亮，不销毁重建整棵列表，避免闪烁。</summary>
 	private void ApplySideRows(List<SideRow> list)
 	{
-		_sideContentH = (float)list.Count * 26f + 8f;
-		_sideContent.sizeDelta = new Vector2(192f, _sideContentH);
-		HashSet<string> oldKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-		for (int k = 0; k < _sideRows.Count && k < _sideKeys.Count; k++)
+		bool animate = _uiBuilt && _sideRows.Count > 0;
+		Dictionary<string, int> old = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+		for (int i = 0; i < _sideKeys.Count; i++) old[_sideKeys[i]] = i;
+		Button[] buttons = _sideRows.ToArray();
+		Text[] texts = _sideRowTexts.ToArray();
+		Text[] counts = _sideRowCounts.ToArray();
+		Vector2[] geometry = _sideSelGeom.ToArray();
+		HashSet<string> wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		for (int i = 0; i < list.Count; i++) wanted.Add(list[i].Key);
+		// Keep closing rows alive briefly so they can slide into their nearest visible parent.
+		for (int i = 0; i < buttons.Length; i++)
 		{
-			if (_sideKeys[k] != null && (Object)(object)_sideRows[k] != (Object)null) oldKeys.Add(_sideKeys[k]);
+			if (buttons[i] == null || wanted.Contains(_sideKeys[i])) continue;
+			if (!animate) { Object.Destroy(buttons[i].gameObject); continue; }
+			string parent = ParentSideKey(_sideKeys[i]);
+			while (parent != null && !wanted.Contains(parent)) parent = ParentSideKey(parent);
+			float target = -4f;
+			for (int j = 0; j < list.Count; j++)
+				if (string.Equals(list[j].Key, parent, StringComparison.OrdinalIgnoreCase)) { target = -4f - j * 26f; break; }
+			buttons[i].interactable = false;
+			_sideExits.Add(new SideExit { Button = buttons[i], TargetY = target });
 		}
-		bool animate = _uiBuilt && oldKeys.Count > 0;
-		while (_sideRowTargetY.Count < list.Count) _sideRowTargetY.Add(0f);
+		_sideRows.Clear();
+		_sideRowTexts.Clear();
+		_sideRowCounts.Clear();
+		_sideSelGeom.Clear();
+		_sideRowTargetY.Clear();
+		_sideKeys.Clear();
+		_sideRowDefs.Clear();
+		_sideContentH = list.Count * 26f + 8f;
+		_sideContent.sizeDelta = new Vector2(192f, _sideContentH);
 		for (int i = 0; i < list.Count; i++)
 		{
-			bool isNew = animate && !oldKeys.Contains(list[i].Key);
-			bool created = i >= _sideRows.Count || (Object)(object)_sideRows[i] == (Object)null;
-			if (created) CreateSideRow(i);
-			if (isNew && !created)
+			int previous;
+			bool reused = old.TryGetValue(list[i].Key, out previous) && buttons[previous] != null;
+			if (reused)
 			{
-				// 新展开的行从上一行（父行）的位置滑出，文字始终保持全不透明。
-				float prevY = (i > 0 && i - 1 < _sideRowTargetY.Count) ? _sideRowTargetY[i - 1] : (-4f - i * 26f);
-				((Component)_sideRows[i]).GetComponent<RectTransform>().anchoredPosition = new Vector2(0f, prevY);
+				_sideRows.Add(buttons[previous]);
+				_sideRowTexts.Add(texts[previous]);
+				_sideRowCounts.Add(counts[previous]);
+				_sideSelGeom.Add(geometry[previous]);
+			}
+			else
+			{
+				CreateSideRow(i);
+				RectTransform rt = _sideRows[i].GetComponent<RectTransform>();
+				float y = -4f - i * 26f;
+				string parent = ParentSideKey(list[i].Key);
+				if (animate)
+				{
+					for (int j = 0; j < i; j++)
+						if (string.Equals(list[j].Key, parent, StringComparison.OrdinalIgnoreCase))
+						{ y = _sideRows[j].GetComponent<RectTransform>().anchoredPosition.y; break; }
+					_sideRows[i].gameObject.AddComponent<CanvasGroup>().alpha = 0f;
+				}
+				rt.anchoredPosition = new Vector2(0f, y);
 			}
 			UpdateSideRow(i, list[i]);
 		}
-		for (int i = _sideRows.Count - 1; i >= list.Count; i--)
-		{
-			if ((Object)(object)_sideRows[i] != (Object)null)
-			{
-				Object.Destroy((Object)(object)((Component)_sideRows[i]).gameObject);
-			}
-			_sideRows.RemoveAt(i);
-			if (i < _sideRowTexts.Count) { _sideRowTexts.RemoveAt(i); }
-			if (i < _sideRowCounts.Count) { _sideRowCounts.RemoveAt(i); }
-			if (i < _sideSelBgs.Count) { _sideSelBgs.RemoveAt(i); }
-			if (i < _sideSelGeom.Count) { _sideSelGeom.RemoveAt(i); }
-			if (i < _sideRowTargetY.Count) { _sideRowTargetY.RemoveAt(i); }
-			if (i < _sideKeys.Count) { _sideKeys.RemoveAt(i); }
-			if (i < _sideRowDefs.Count) { _sideRowDefs.RemoveAt(i); }
-		}
-		float maxY = Mathf.Max(0f, _sideContentH - _sideViewH);
-		_sideScrollY = Mathf.Clamp(_sideScrollY, 0f, maxY);
+		_sideScrollY = Mathf.Clamp(_sideScrollY, 0f, Mathf.Max(0f, _sideContentH - _sideViewH));
 		if (!animate) _sideContentY = _sideScrollY;
 		_sideContent.anchoredPosition = new Vector2(0f, _sideContentY);
 		UpdateSideSelection();
@@ -7378,9 +7441,9 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		btnRt.anchorMin = new Vector2(0.5f, 1f);
 		btnRt.anchorMax = new Vector2(0.5f, 1f);
 		btnRt.pivot = new Vector2(0.5f, 1f);
-		int slot = idx;
 		((UnityEvent)val.onClick).AddListener((UnityAction)delegate
 		{
+			int slot = _sideRows.IndexOf(val);
 			if (slot >= 0 && slot < _sideRowDefs.Count)
 			{
 				OnSideRowClick(_sideRowDefs[slot]);
@@ -7391,12 +7454,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		{
 			((Graphic)btnImg).color = new Color(0f, 0f, 0f, 0f);
 		}
-		RectTransform selBg = NewRound("Sel", ((Component)val).transform, 20f, 20f, 0f, 0f, ColSideSel, RSel, false);
-		Image selImg = ((Component)selBg).GetComponent<Image>();
-		if ((Object)(object)selImg != (Object)null)
-		{
-			((Graphic)selImg).color = new Color(0f, 0f, 0f, 0f);
-		}
+
 		Text arrow = NewLabel(((Component)val).transform, "►", 12f, 16f, 0f, 0f, 9, ColDim, (TextAnchor)4);
 		((Object)arrow).name = "Arrow";
 		Text label = ((Component)((Component)val).transform.Find("Label")).GetComponent<Text>();
@@ -7407,13 +7465,11 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			_sideRows.Add(null);
 			_sideRowTexts.Add(null);
 			_sideRowCounts.Add(null);
-			_sideSelBgs.Add(null);
 			_sideSelGeom.Add(Vector2.zero);
 		}
 		_sideRows[idx] = val;
 		_sideRowTexts[idx] = label;
 		_sideRowCounts[idx] = count;
-		_sideSelBgs[idx] = selImg;
 	}
 
 	private void UpdateSideRow(int idx, SideRow row)
@@ -7445,13 +7501,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		float selCx = (selLeft + selRight) / 2f;
 		while (_sideSelGeom.Count <= idx) { _sideSelGeom.Add(Vector2.zero); }
 		_sideSelGeom[idx] = new Vector2(selW, selCx);
-		Image selImg = _sideSelBgs[idx];
-		if ((Object)(object)selImg != (Object)null)
-		{
-			RectTransform selRt = ((Graphic)selImg).rectTransform;
-			selRt.sizeDelta = new Vector2(selW, 20f);
-			selRt.anchoredPosition = new Vector2(selCx, 0f);
-		}
+
 		Transform arrowTr = ((Component)val).transform.Find("Arrow");
 		if ((Object)(object)arrowTr != (Object)null)
 		{
@@ -7509,60 +7559,40 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	private void UpdateSideSelection()
 	{
-		if (_sideRows.Count == 0)
-		{
-			return;
-		}
-		string b = CurrentSideKey();
-		int selIdx = -1;
+		string current = CurrentSideKey();
+		_sideSelIndex = -1;
 		for (int i = 0; i < _sideRows.Count && i < _sideKeys.Count; i++)
 		{
-			if ((Object)(object)_sideRows[i] == (Object)null) continue;
-			string text = _sideKeys[i];
-			bool flag = text != null && string.Equals(text, b, StringComparison.OrdinalIgnoreCase);
-			if (flag) selIdx = i;
-			if (i < _sideSelBgs.Count && (Object)(object)_sideSelBgs[i] != (Object)null)
-			{
-				((Graphic)_sideSelBgs[i]).color = new Color(0f, 0f, 0f, 0f);
-			}
-			if (i < _sideRowTexts.Count && (Object)(object)_sideRowTexts[i] != (Object)null)
-			{
-				((Graphic)_sideRowTexts[i]).color = (flag ? ColAccent : ColSideRow);
-			}
-			if (i < _sideRowCounts.Count && (Object)(object)_sideRowCounts[i] != (Object)null)
-			{
-				((Graphic)_sideRowCounts[i]).color = (flag ? ColText : ColDim);
-			}
-		}
-		if (selIdx != _sideSelIndex)
-		{
-			_sideSelIndex = selIdx;
-			_sideSelAnim = 0f;
+			bool selected = string.Equals(_sideKeys[i], current, StringComparison.OrdinalIgnoreCase);
+			if (selected) _sideSelIndex = i;
+			if (_sideRowTexts[i] != null) ((Graphic)_sideRowTexts[i]).color = selected ? ColAccent : ColSideRow;
+			if (_sideRowCounts[i] != null) ((Graphic)_sideRowCounts[i]).color = selected ? ColText : ColDim;
 		}
 		AnimateSideSel();
 	}
 
-	/// <summary>选中行底色从左侧向右蔓延的缓出动画。</summary>
+	/// <summary>单个底色在目录行之间滑动，并跟随展开动画。</summary>
 	private void AnimateSideSel()
 	{
-		if (_sideSelAnim >= 1f) return;
-		_sideSelAnim = Mathf.Min(1f, _sideSelAnim + Time.unscaledDeltaTime / 0.24f);
-		float p = _sideSelAnim;
-		float eased = 1f - (1f - p) * (1f - p) * (1f - p);
-		for (int i = 0; i < _sideSelBgs.Count; i++)
+		if (_sideIndicator == null) return;
+		bool visible = _sideSelIndex >= 0 && _sideSelIndex < _sideRows.Count && _sideSelIndex < _sideSelGeom.Count;
+		_sideIndicator.gameObject.SetActive(visible);
+		if (!visible) { _sideIndicatorReady = false; return; }
+		Vector2 geom = _sideSelGeom[_sideSelIndex];
+		float y = _sideRows[_sideSelIndex].GetComponent<RectTransform>().anchoredPosition.y - 12f;
+		Vector2 target = new Vector2(geom.y, y);
+		Vector2 size = new Vector2(geom.x, 20f);
+		float k = 1f - Mathf.Exp(-18f * Time.unscaledDeltaTime);
+		if (!_sideIndicatorReady)
 		{
-			Image bg = _sideSelBgs[i];
-			if ((Object)(object)bg == (Object)null) continue;
-			if (i == _sideSelIndex && i < _sideSelGeom.Count)
-			{
-				Vector2 g = _sideSelGeom[i];
-				float w = g.x * eased;
-				RectTransform rt = ((Graphic)bg).rectTransform;
-				rt.sizeDelta = new Vector2(Mathf.Max(1f, w), 20f);
-				rt.anchoredPosition = new Vector2(g.y - (g.x - w) / 2f, 0f);
-				((Graphic)bg).color = ColSideSel;
-			}
-			else ((Graphic)bg).color = new Color(0f, 0f, 0f, 0f);
+			_sideIndicator.anchoredPosition = target;
+			_sideIndicator.sizeDelta = size;
+			_sideIndicatorReady = true;
+		}
+		else
+		{
+			_sideIndicator.anchoredPosition = Vector2.Lerp(_sideIndicator.anchoredPosition, target, k);
+			_sideIndicator.sizeDelta = Vector2.Lerp(_sideIndicator.sizeDelta, size, k);
 		}
 	}
 
@@ -7595,6 +7625,23 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			_sideContentY += (_sideScrollY - _sideContentY) * k;
 			_sideContent.anchoredPosition = new Vector2(0f, _sideContentY);
 		}
+		for (int i = _sideExits.Count - 1; i >= 0; i--)
+		{
+			SideExit exit = _sideExits[i];
+			if (exit.Button == null) { _sideExits.RemoveAt(i); continue; }
+			RectTransform rt = exit.Button.GetComponent<RectTransform>();
+			Vector2 pos = rt.anchoredPosition;
+			rt.anchoredPosition = new Vector2(0f, pos.y + (exit.TargetY - pos.y) * k);
+			CanvasGroup group = exit.Button.GetComponent<CanvasGroup>();
+			if (group == null) group = exit.Button.gameObject.AddComponent<CanvasGroup>();
+			group.blocksRaycasts = false;
+			group.alpha = Mathf.Max(0f, group.alpha - dt / 0.18f);
+			if (group.alpha <= 0f)
+			{
+				Object.Destroy(exit.Button.gameObject);
+				_sideExits.RemoveAt(i);
+			}
+		}
 		for (int i = 0; i < _sideRows.Count; i++)
 		{
 			Button btn = _sideRows[i];
@@ -7602,6 +7649,8 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			RectTransform rt = ((Component)btn).GetComponent<RectTransform>();
 			Vector2 pos = rt.anchoredPosition;
 			float ty = _sideRowTargetY[i];
+			CanvasGroup group = btn.GetComponent<CanvasGroup>();
+			if (group != null) group.alpha = Mathf.Min(1f, group.alpha + dt / 0.18f);
 			if (Mathf.Abs(pos.y - ty) > 0.05f)
 			{
 				rt.anchoredPosition = new Vector2(0f, pos.y + (ty - pos.y) * k);
@@ -7619,7 +7668,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		{
 			Vector2 g = _sideSelGeom[_sideHoverIdx];
 			_sideHoverX = g.y;
-			_sideHoverY = -27f - _sideHoverIdx * 26f;
+			_sideHoverY = _sideRows[_sideHoverIdx].GetComponent<RectTransform>().anchoredPosition.y - 23f;
 			targetW = Mathf.Max(24f, g.x - 8f);
 		}
 		float k = 1f - Mathf.Exp(-20f * Time.unscaledDeltaTime);
@@ -7660,16 +7709,69 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		}
 	}
 
+	// Author and directory keys share the same hierarchy in both UI implementations.
+	private static string ParentSideKey(string key)
+	{
+		if (string.IsNullOrEmpty(key) || key == "A:") return null;
+		if (key.StartsWith("A:", StringComparison.Ordinal)) return "A:";
+		if (!key.StartsWith("N:", StringComparison.Ordinal)) return null;
+		int separator = key.LastIndexOf('\u0001');
+		if (separator < 2) return null;
+		int slash = key.LastIndexOf('/');
+		if (slash > separator) return key.Substring(0, slash);
+		string author = key.Substring(2, separator - 2);
+		return "A:" + author;
+	}
+
+	private static bool IsSideDescendant(string key, string ancestor)
+	{
+		for (string parent = ParentSideKey(key); parent != null; parent = ParentSideKey(parent))
+			if (string.Equals(parent, ancestor, StringComparison.OrdinalIgnoreCase)) return true;
+		return false;
+	}
+
+	private void SetSideExpanded(string key, bool expand)
+	{
+		if (string.IsNullOrEmpty(key) || key == "A:") return;
+		string parent = ParentSideKey(key);
+		List<string> remove = new List<string>();
+		foreach (string open in _expanded)
+		{
+			bool sibling = expand && !string.Equals(open, key, StringComparison.OrdinalIgnoreCase)
+				&& string.Equals(ParentSideKey(open), parent, StringComparison.OrdinalIgnoreCase);
+			if (sibling || (!expand && string.Equals(open, key, StringComparison.OrdinalIgnoreCase)))
+				remove.Add(open);
+		}
+		for (int i = 0; i < remove.Count; i++)
+		{
+			string closed = remove[i];
+			_expanded.Remove(closed);
+			_expanded.RemoveWhere(delegate(string candidate) { return IsSideDescendant(candidate, closed); });
+		}
+		if (expand) _expanded.Add(key);
+		_sideDirty = true;
+	}
+
+	private bool SideHasChildren(string key)
+	{
+		for (int i = 0; i < _sideRowDefs.Count; i++)
+			if (string.Equals(_sideRowDefs[i].Key, key, StringComparison.OrdinalIgnoreCase)) return _sideRowDefs[i].HasChildren;
+		for (int i = 0; i < _imSideRows.Count; i++)
+			if (string.Equals(_imSideRows[i].Key, key, StringComparison.OrdinalIgnoreCase)) return _imSideRows[i].HasChildren;
+		return false;
+	}
+
+	private void EnsureSideAncestors(string key)
+	{
+		List<string> parents = new List<string>();
+		for (string parent = ParentSideKey(key); parent != null && parent != "A:"; parent = ParentSideKey(parent))
+			parents.Add(parent);
+		for (int i = parents.Count - 1; i >= 0; i--) SetSideExpanded(parents[i], true);
+	}
+
 	private void ToggleExpand(string key)
 	{
-		if (key != null)
-		{
-			if (!_expanded.Remove(key))
-			{
-				_expanded.Add(key);
-			}
-			_sideDirty = true;
-		}
+		if (key != null && SideHasChildren(key)) SetSideExpanded(key, !_expanded.Contains(key));
 	}
 
 	private void PickAllAuthors()
@@ -7685,14 +7787,9 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		ClearGlobalFiltersOnFolderPick();
 		_author = name;
 		_sub = null;
-		if (_expanded.Add(AuthorKey(name)))
-		{
-			_sideDirty = true;
-		}
-		else
-		{
-			UpdateSideSelection();
-		}
+		string key = AuthorKey(name);
+		if (SideHasChildren(key)) SetSideExpanded(key, true);
+		UpdateSideSelection();
 		RefreshView();
 	}
 
@@ -7701,12 +7798,9 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		ClearGlobalFiltersOnFolderPick();
 		_author = name;
 		_sub = null;
-		string item = AuthorKey(name);
-		if (!_expanded.Remove(item))
-		{
-			_expanded.Add(item);
-		}
-		_sideDirty = true;
+		string key = AuthorKey(name);
+		if (SideHasChildren(key)) SetSideExpanded(key, !_expanded.Contains(key));
+		UpdateSideSelection();
 		RefreshView();
 	}
 
@@ -7715,12 +7809,9 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		ClearGlobalFiltersOnFolderPick();
 		_author = author;
 		_sub = path;
-		string item = NodeKey(author, path);
-		if (!_expanded.Remove(item))
-		{
-			_expanded.Add(item);
-		}
-		_sideDirty = true;
+		string key = NodeKey(author, path);
+		if (SideHasChildren(key)) SetSideExpanded(key, !_expanded.Contains(key));
+		UpdateSideSelection();
 		RefreshView();
 	}
 
@@ -7729,14 +7820,8 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		ClearGlobalFiltersOnFolderPick();
 		_author = author;
 		_sub = path;
-		if (_expanded.Add(AuthorKey(author)))
-		{
-			_sideDirty = true;
-		}
-		else
-		{
-			UpdateSideSelection();
-		}
+		EnsureSideAncestors(NodeKey(author, path));
+		UpdateSideSelection();
 		RefreshView();
 	}
 
@@ -8018,11 +8103,8 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		{
 			_author = _lastAuthor;
 			_sub = (string.IsNullOrEmpty(_lastSub) ? null : _lastSub);
-			_expanded.Add(AuthorKey(_author));
-			if (_sub != null)
-			{
-				_expanded.Add(NodeKey(_author, _sub));
-			}
+			if (_sub != null) EnsureSideAncestors(NodeKey(_author, _sub));
+			else _sideDirty = true;
 			_sideDirty = true;
 			Log.LogInfo((object)("restore pos: " + _author + " / " + (_sub ?? "-")));
 		}
@@ -8068,17 +8150,12 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	private void OnWheel(float dy)
 	{
 		CloseContextMenu();
-		float num = dy;
-		if (Mathf.Abs(num) < 0.9f)
-		{
-			num *= 10f;
-		}
-		_scrollY -= num * 90f;
-		UpdateScrollAndCells();
+		CardWheel(dy);
 	}
 
 	private void GoPage(int page)
 	{
+		StopCardMotion();
 		int num = Mathf.Max(1, _pageRows);
 		int num2 = ((_view.Count != 0) ? ((_view.Count + _cols - 1) / _cols) : 0);
 		int num3 = ((num2 <= 0) ? 1 : ((num2 + num - 1) / num));
@@ -8280,6 +8357,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	private void OnScrollBar(float t)
 	{
+		StopCardMotion();
 		CloseContextMenu();
 		float num = Mathf.Max(0f, _contentH - _viewH);
 		_scrollY = Mathf.Clamp01(t) * num;
@@ -8307,7 +8385,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		RectTransform val = NewRect("Cell" + idx, (Transform)(object)_contentRect, _cellW, _cellH, 0f, 0f, ColCard, raycast: true);
 		val.anchorMin = new Vector2(0f, 1f);
 		val.anchorMax = new Vector2(0f, 1f);
-		val.pivot = new Vector2(0f, 1f);
+		val.pivot = new Vector2(.5f, .5f);
 		UiTheme.Round(((Component)val).GetComponent<Image>(), RCard);
 		RectTransform bgRt = NewRect("Bg", (Transform)(object)val, _cellW - 2f, _cellH - 2f, 0f, 0f, ColCard, raycast: false);
 		UiTheme.Round(((Component)bgRt).GetComponent<Image>(), RCard - 1);
@@ -8722,8 +8800,9 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	{
 		if ((Object)(object)_detailModalGo != (Object)null)
 		{
-			GameObject card = _detailModalAnim != null && (Object)(object)_detailModalAnim.Go != (Object)null ? _detailModalAnim.Go : _detailModalGo;
-			Image backdrop = _detailModalAnim != null ? _detailModalAnim.Backdrop : null;
+			Transform cardTransform = _detailModalGo.transform.Find("DetailCard");
+			GameObject card = cardTransform != null ? cardTransform.gameObject : _detailModalGo;
+			Image backdrop = _detailModalGo.GetComponent<Image>();
 			_detailModalAnim = MakePopupAnim(card, _detailModalGo, backdrop, true, 0.12f);
 			_detailModalGo = null;
 		}
@@ -9077,6 +9156,8 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 	/// <summary>加载收尾：关闭读取提示，并把整个面板一起收起。</summary>
 	private void FinishLoading()
 	{
+		_loadCoroutineActive = false;
+		_pendingLoadPath = null;
 		ShowLoading(false);
 		HideRoot();
 	}
@@ -9134,12 +9215,13 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		RectTransform card = NewCard("LoadCard", (Transform)(object)val, 300f, 96f, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
 		_loadText = NewLabel((Transform)(object)card, L("正在读取场景卡"), 200f, 22f, 26f, 14f, 14, ColText, (TextAnchor)4);
 		NewLabel((Transform)(object)card, L("读取完成后窗口自动关闭"), 200f, 18f, 26f, -14f, 11, ColSub, (TextAnchor)4);
-		_loadSpin = new Image[8];
+		RectTransform spinner = NewRect("LoadingSpinner", (Transform)(object)card, 40f, 40f, -100f, 0f, new Color(0f, 0f, 0f, 0f), false);
+		spinner.gameObject.AddComponent<LoadingSpinner>();
 		for (int i = 0; i < 8; i++)
 		{
 			float f = (float)i * 45f * ((float)Math.PI / 180f);
-			RectTransform val2 = NewRound("Spin" + i, (Transform)(object)card, 5f, 5f, -100f + Mathf.Cos(f) * 14f, Mathf.Sin(f) * 14f, ColAccent, 2, false);
-			_loadSpin[i] = ((Component)val2).GetComponent<Image>();
+			Color color = new Color(ColAccent.r, ColAccent.g, ColAccent.b, .16f + .84f * (1f - i / 8f));
+			NewRound("Spin" + i, (Transform)(object)spinner, 5f, 5f, Mathf.Cos(f) * 14f, Mathf.Sin(f) * 14f, color, 2, false);
 		}
 	}
 
@@ -9155,22 +9237,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 				_loadText.text = text;
 			}
 		}
-		if (_loadSpin == null)
-		{
-			return;
-		}
-		float num3 = (0f - num) * 240f;
-		for (int i = 0; i < _loadSpin.Length; i++)
-		{
-			if ((Object)(object)_loadSpin[i] == (Object)null)
-			{
-				continue;
-			}
-			float f = (num3 + (float)i * 45f) * ((float)Math.PI / 180f);
-			((Graphic)_loadSpin[i]).rectTransform.anchoredPosition = new Vector2(-100f + Mathf.Cos(f) * 14f, Mathf.Sin(f) * 14f);
-			float a = 0.12f + 0.88f * (1f - (float)i / (float)_loadSpin.Length);
-			((Graphic)_loadSpin[i]).color = new Color(ColAccent.r, ColAccent.g, ColAccent.b, a);
-		}
+
 	}
 
 	private void OnClickLoad()
@@ -9192,6 +9259,26 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 
 	private void DoLoad(int index)
 	{
+		if (_loading || index < 0 || index >= _view.Count) return;
+		_pendingLoadPath = _view[index].Path;
+		_loadTicket++;
+		ShowLoading(true);
+		StartCoroutine(InvokeLoadAfterFrame(_pendingLoadPath, _loadTicket));
+	}
+
+	private IEnumerator InvokeLoadAfterFrame(string path, int ticket)
+	{
+		// Give the overlay a rendered frame before the native loader starts.
+		yield return null;
+		yield return new WaitForEndOfFrame();
+		if (!_loading || ticket != _loadTicket) yield break;
+		int index = _view.FindIndex(delegate(Entry entry) { return string.Equals(entry.Path, path, StringComparison.OrdinalIgnoreCase); });
+		if (index < 0 || _panel == null) { FinishLoading(); yield break; }
+		PerformLoad(index);
+	}
+
+	private void PerformLoad(int index)
+	{
 		if (index < 0 || index >= _view.Count)
 		{
 			return;
@@ -9203,9 +9290,14 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 			{
 				_fiSelect.SetValue(_panel, index);
 			}
+			if (_miOnClickLoad == null)
+			{
+				FinishLoading();
+				ShowNotice(L("读取接口不可用。"));
+				return;
+			}
 			if (_miOnClickLoad != null)
 			{
-				ShowLoading(true);
 				try
 				{
 					_miOnClickLoad.Invoke(_panel, null);
@@ -9228,6 +9320,7 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		}
 		catch (Exception ex2)
 		{
+			FinishLoading();
 			Log.LogError((object)("load: " + ex2));
 		}
 	}
@@ -10136,6 +10229,13 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		}
 	}
 
+	private void CloseConfirmMotion()
+	{
+		if (_confirmGo == null) return;
+		MakePopupAnim(_confirmGo, null, null, true, .12f);
+		_confirmGo = null;
+	}
+
 	private void ShowConfirm(string msg, UnityAction yes)
 	{
 		if (_imEnabled)
@@ -10150,17 +10250,16 @@ public partial class SceneBrowserPlugin : BaseUnityPlugin
 		}
 		RectTransform val = NewCard("Confirm", (Transform)(object)_rootRect, 460f, 240f, 0f, 0f, UiTheme.SurfaceAlt, RCard, true);
 		_confirmGo = val.parent.gameObject;
+		MakePopupAnim(_confirmGo, null, null, false, .16f);
 		_pickSuppressUntil = Time.unscaledTime + 0.25f;
 		NewLabel((Transform)(object)val, msg, 420f, 120f, 0f, 34f, 16, ColText, (TextAnchor)4);
 		NewButton((Transform)(object)val, L("取消"), 100f, 44f, -60f, -72f, (UnityAction)delegate
 		{
-			Object.Destroy((Object)(object)_confirmGo);
-			_confirmGo = null;
+			CloseConfirmMotion();
 		});
 		Button val2 = NewButton((Transform)(object)val, L("删除"), 100f, 44f, 60f, -72f, (UnityAction)delegate
 		{
-			Object.Destroy((Object)(object)_confirmGo);
-			_confirmGo = null;
+			CloseConfirmMotion();
 			yes.Invoke();
 		});
 		PaintButton(val2, ColAccent, OnAccent);
